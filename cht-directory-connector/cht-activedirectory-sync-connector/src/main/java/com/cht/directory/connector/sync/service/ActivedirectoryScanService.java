@@ -12,6 +12,7 @@ import com.cht.directory.repository.*;
 import com.cht.org.apache.commons.io.IOUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.unboundid.ldap.sdk.Attribute;
+import com.unboundid.ldap.sdk.LDAPConnection;
 import com.unboundid.ldap.sdk.LDAPConnectionPool;
 import com.unboundid.ldap.sdk.SearchResult;
 import com.unboundid.ldap.sdk.SearchResultEntry;
@@ -135,8 +136,10 @@ public class ActivedirectoryScanService {
         try {
             eventLogsService.del("scan", serviceParameters.getBasedn());
 
-            log.info("{} - {} - {}", connectionPool.getConnection().getConnectedAddress(),
-                    connectionPool.getConnection().getConnectedPort(), serviceParameters);
+            LDAPConnection connection = connectionPool.getConnection();
+            log.info("{} - {} - {}", connection.getConnectedAddress(),
+                    connection.getConnectedPort(), serviceParameters);
+            connectionPool.releaseConnection(connection);
 
             if (serviceParameters.isDoscan()) {
 

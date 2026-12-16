@@ -250,42 +250,56 @@ public class BaseDirectoryService {
         ASN1OctetString resumeCookie = null;
         SearchResult searchResult = null;
 
+        // 分頁搜尋需使用同一條連線，整個分頁迴圈結束後才歸還連線池
         LDAPConnection connection = connectionPool.getConnection();
+        boolean released = false;
 
-        while (true) {
-            searchRequest.setControls(new SimplePagedResultsControl(MAX_SIZE, resumeCookie));
-            searchRequest.setSizeLimit(Integer.MAX_VALUE);
+        try {
+            while (true) {
+                searchRequest.setControls(new SimplePagedResultsControl(MAX_SIZE, resumeCookie));
+                searchRequest.setSizeLimit(Integer.MAX_VALUE);
 
-            SearchResult pageSearchResult = connection.search(searchRequest);
+                SearchResult pageSearchResult = connection.search(searchRequest);
 
-            numSearches++;
-            messageID = pageSearchResult.getMessageID();
-            resultCode = pageSearchResult.getResultCode();
-            diagnosticMessage = pageSearchResult.getDiagnosticMessage();
-            matchedDN = pageSearchResult.getMatchedDN();
-            referralURLs = pageSearchResult.getReferralURLs();
-            searchReferences = pageSearchResult.getSearchReferences();
-            int entriesReturned = pageSearchResult.getEntryCount();
-            totalEntriesReturned += entriesReturned;
-            totalNumReferences += pageSearchResult.getReferenceCount();
-            responseControls = searchRequest.getControls();
+                numSearches++;
+                messageID = pageSearchResult.getMessageID();
+                resultCode = pageSearchResult.getResultCode();
+                diagnosticMessage = pageSearchResult.getDiagnosticMessage();
+                matchedDN = pageSearchResult.getMatchedDN();
+                referralURLs = pageSearchResult.getReferralURLs();
+                searchReferences = pageSearchResult.getSearchReferences();
+                int entriesReturned = pageSearchResult.getEntryCount();
+                totalEntriesReturned += entriesReturned;
+                totalNumReferences += pageSearchResult.getReferenceCount();
+                responseControls = searchRequest.getControls();
 
-            searchEntries.addAll(pageSearchResult.getSearchEntries());
+                searchEntries.addAll(pageSearchResult.getSearchEntries());
 
-            LDAPTestUtils.assertHasControl(pageSearchResult,
-                    SimplePagedResultsControl.PAGED_RESULTS_OID);
-            SimplePagedResultsControl responseControl = SimplePagedResultsControl
-                    .get(pageSearchResult);
+                LDAPTestUtils.assertHasControl(pageSearchResult,
+                        SimplePagedResultsControl.PAGED_RESULTS_OID);
+                SimplePagedResultsControl responseControl = SimplePagedResultsControl
+                        .get(pageSearchResult);
 
-            log.info("  numSearches: {}", numSearches);
-            log.info("  entriesReturned: {}", entriesReturned);
+                log.info("  numSearches: {}", numSearches);
+                log.info("  entriesReturned: {}", entriesReturned);
 
-            if (responseControl.moreResultsToReturn()) {
-                // The resume cookie can be included in the simple paged results
-                // control included in the next search to get the next page of results.
-                resumeCookie = responseControl.getCookie();
-            } else
-                break;
+                if (responseControl.moreResultsToReturn()) {
+                    // The resume cookie can be included in the simple paged results
+                    // control included in the next search to get the next page of results.
+                    resumeCookie = responseControl.getCookie();
+                } else
+                    break;
+            }
+        } catch (LDAPException ex) {
+
+            // 由連線池依錯誤判斷連線是否仍可用，不可用則關閉
+            connectionPool.releaseConnectionAfterException(connection, ex);
+            released = true;
+            throw ex;
+        } finally {
+
+            if (!released)
+                connectionPool.releaseConnection(connection);
         }
 
         log.info("  totalEntriesReturned: {}", totalEntriesReturned);
