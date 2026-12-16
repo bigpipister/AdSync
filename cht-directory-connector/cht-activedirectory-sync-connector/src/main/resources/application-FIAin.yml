@@ -29,7 +29,7 @@ spring:
 activedirectory:
   service:
     placeholder: inner
-    doamindn: "DC=fia,DC=gov,DC=tw"
+    domaindn: "DC=fia,DC=gov,DC=tw"
     upndomain: "@fia.gov.tw"
     mofdn: "OU=MOF,DC=fia,DC=gov,DC=tw"
     targetdn: "OU=AHBDE,DC=fia,DC=gov,DC=tw"

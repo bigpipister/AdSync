@@ -68,6 +68,28 @@ activedirectory:
       objectclass: user
       objectcategory: "CN=Person,CN=Schema,CN=Configuration"
     excludepersonfile: "/var/jenkins_home/activedirectory_sync/excludepersonfile"
+    # ADWS205X 帳號匯整：將來源 DB 的帳號同步到另一台匯整 AD
+    # 連線只在執行 ADWS205X 時才建立，其他 job 不受影響
+    transfer:
+      enabled: false
+      # 來源資料表：details (connector_space_ad_person_details) / external_details (connector_space_ad_person_external_details)
+      # 留空則依 placeholder 決定：inner -> details, external -> external_details
+      source:
+      # 匯整 AD 的 domain、UPN 後綴與帳號放置位置 (帳號 DN = CN=<cn>,<targetdn>)
+      domaindn: "DC=fia,DC=gov,DC=tw"
+      upndomain: "@fia.gov.tw"
+      targetdn: "OU=AHBDE,DC=fia,DC=gov,DC=tw"
+      # 密碼比對緩衝 (分鐘)：來源 pwdlastset > 匯整 AD pwdLastSet - 緩衝 即覆寫密碼
+      pwd-buffer-minutes: 0
+      ldap:
+        # 可設定多台，以逗號分隔，排前面的優先
+        host:
+        port: 636
+        secure: true
+        username:
+        password:
+        pool-size: 2
+        connect-timeout-ms: 5000
 
 exServer_ip: "127.0.0.1:3888"
 

@@ -17,6 +17,9 @@ public interface ConnectorSpaceAdPersonDetailsRepository
         extends JpaRepository<ConnectorSpaceAdPersonDetails, ConnectorSpaceAdPersonDetailsId>,
         JpaSpecificationExecutor<ConnectorSpaceAdPersonDetails> {
 
+    // ADWS205X 帳號匯整來源
+    List<ConnectorSpaceAdPersonDetails> findAllByPlaceholder(String placeholder);
+
     Optional<ConnectorSpaceAdPersonDetails> findByCnAndPlaceholderAndObjectguidNot(
             String cn, String placeholder, String objectguid);
 

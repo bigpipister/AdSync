@@ -18,6 +18,9 @@ public interface ConnectorSpaceAdPersonExternalDetailsRepository
     Optional<ConnectorSpaceAdPersonExternalDetails> findByDnAndPlaceholder(
             String dn, String placeholder);
 
+    // ADWS205X 帳號匯整來源
+    List<ConnectorSpaceAdPersonExternalDetails> findAllByPlaceholder(String placeholder);
+
     // 新增查詢 JPQL
     //@Query("select a from ConnectorSpaceAdPersonExternalDetails a where not exists (select b from ConnectorSpaceAdPersonDetails b where a.cn = b.cn and b.placeholder = 'external') and lower(a.dn) like lower(concat('%', ?1,'%')) and a.extensionattribute1 = '1' and a.userparameters <> 'DELETE' order by a.whencreated asc")
     @Query("select a from ConnectorSpaceAdPersonExternalDetails a where not exists (select b from ConnectorSpaceAdPersonDetails b where a.cn = b.cn and b.placeholder = 'external') and lower(a.dn) like lower(concat('%', ?1,'%')) and a.objectguid <> '-1' and a.objectguid <> '-2' and a.extensionattribute1 = '1' and a.unicodepwd is not null order by a.whencreated asc")

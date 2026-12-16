@@ -60,6 +60,22 @@ public class ActiveDirectoryService extends BaseDirectoryService {
         super(connectionPool);
     }
 
+    /**
+     * 供連線到其他 AD (例如 ADWS205X 匯整 AD) 時覆寫 domain dn
+     */
+    public void setDomaindn(String domaindn) {
+
+        this.domaindn = domaindn;
+    }
+
+    /**
+     * 供連線到其他 AD (例如 ADWS205X 匯整 AD) 時覆寫 mofdn，新增帳號前的 UPN 重複檢查以此為搜尋範圍
+     */
+    public void setMofdn(String mofdn) {
+
+        this.mofdn = mofdn;
+    }
+
     public SearchResult searchOrganizationUnit(String baseDn, String modifytimestamp,
             String[] returnAttrs) throws Exception {
 

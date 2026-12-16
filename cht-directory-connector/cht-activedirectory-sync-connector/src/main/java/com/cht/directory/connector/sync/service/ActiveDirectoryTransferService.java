@@ -1,5 +1,24 @@
 package com.cht.directory.connector.sync.service;
 
+import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import javax.net.SocketFactory;
+
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.exception.ExceptionUtils;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
+import org.springframework.stereotype.Component;
+
+import com.cht.directory.connector.security.FakeX509TrustManager;
 import com.cht.directory.connector.security.KmsClientService;
 import com.cht.directory.connector.security.utils.DataUtils;
 import com.cht.directory.connector.service.ActiveDirectoryService;
@@ -7,42 +26,76 @@ import com.cht.directory.connector.service.EventLogsService;
 import com.cht.directory.connector.service.StatusLogsService;
 import com.cht.directory.connector.service.utils.DateTimeUtils;
 import com.cht.directory.connector.sync.config.ServiceParameters;
-import com.cht.directory.domain.ConnectorSpaceAdPersonFiaDetails;
-import com.cht.directory.repository.ConnectorSpaceAdPersonFiaDetailsRepository;
-import com.unboundid.ldap.sdk.Attribute;
+import com.cht.directory.connector.sync.config.TransferProperties;
+import com.cht.directory.domain.ConnectorSpaceAdPersonDetails;
+import com.cht.directory.repository.ConnectorSpaceAdPersonDetailsRepository;
+import com.cht.directory.repository.ConnectorSpaceAdPersonExternalDetailsRepository;
+import com.unboundid.ldap.sdk.DN;
+import com.unboundid.ldap.sdk.FailoverServerSet;
+import com.unboundid.ldap.sdk.LDAPConnection;
+import com.unboundid.ldap.sdk.LDAPConnectionOptions;
+import com.unboundid.ldap.sdk.LDAPConnectionPool;
 import com.unboundid.ldap.sdk.LDAPResult;
+import com.unboundid.ldap.sdk.RDN;
+import com.unboundid.ldap.sdk.ResultCode;
 import com.unboundid.ldap.sdk.SearchResult;
 import com.unboundid.ldap.sdk.SearchResultEntry;
+import com.unboundid.ldap.sdk.SimpleBindRequest;
+import com.unboundid.util.ssl.SSLUtil;
+
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.exception.ExceptionUtils;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
 
-import java.sql.Timestamp;
-import java.util.*;
-
+/**
+ * ADWS205X 帳號匯整
+ * <p>
+ * 將來源資料表 (details / external_details) 的帳號同步到另一台匯整 AD 的 targetdn 底下 (不同步 group、ou)：
+ * <ul>
+ * <li>新增：來源有、匯整 AD 沒有</li>
+ * <li>刪除：匯整 AD 有、來源 objectguid = -1</li>
+ * <li>屬性：白名單屬性逐欄比對 (不比 memberOf)，有差異即修改</li>
+ * <li>密碼：來源 pwdlastset > 匯整 AD pwdLastSet - 緩衝 即覆寫</li>
+ * </ul>
+ * 匯整 AD 的狀態不落地，每次執行時直接讀取到記憶體比對。
+ * 匯整 AD 的連線只在此 job 執行時建立，不影響其他 job。
+ */
 @Component
 @Slf4j
 public class ActiveDirectoryTransferService {
 
-    private static final String[] ORGANIZATIONPERSON_ATTRIBUTES = new String[] { "cn", "pwdLastSet" };
+    private static final String JOB_NAME = "trans";
+    private static final String JOB_DESC = "匯整AD帳號";
+
+    private static final String SOURCE_DETAILS = "details";
+    private static final String SOURCE_EXTERNAL_DETAILS = "external_details";
+
+    // 內網已標記刪除
+    private static final String OBJECTGUID_DELETED = "-1";
+    // 排除清單 (excludepersonfile)，不處理
+    private static final String OBJECTGUID_EXCLUDED = "-2";
+
+    // userAccountControl ACCOUNTDISABLE bit
+    private static final int UAC_ACCOUNTDISABLE = 0x2;
+
+    private static final String[] TARGET_PERSON_ATTRIBUTES = new String[] { "cn", "pwdLastSet",
+            "employeeID", "sn", "ou", "extensionAttribute1", "extensionAttribute2", "accountExpires",
+            "userPrincipalName", "sAMAccountName", "title", "department", "extensionAttribute10",
+            "extensionAttribute11", "extensionAttribute12", "extensionAttribute13", "extensionAttribute14",
+            "extensionAttribute15", "displayName", "userAccountControl", "userParameters", "pager" };
 
     @Autowired
     private ServiceParameters serviceParameters;
 
     @Autowired
+    private TransferProperties transferProperties;
+
+    @Autowired
     private KmsClientService kmsClientService;
 
     @Autowired
-    private ActiveDirectoryService activeDirectoryService;
-
-    @Value("${activedirectory.service.upndomain}")
-    private String upndomain;
+    private ConnectorSpaceAdPersonDetailsRepository connectorSpaceAdPersonDetailsRepository;
 
     @Autowired
-    private ConnectorSpaceAdPersonFiaDetailsRepository connectorSpaceAdPersonFiaDetailsRepository;
+    private ConnectorSpaceAdPersonExternalDetailsRepository connectorSpaceAdPersonExternalDetailsRepository;
 
     @Autowired
     private StatusLogsService statusLogsService;
@@ -50,237 +103,558 @@ public class ActiveDirectoryTransferService {
     @Autowired
     private EventLogsService eventLogsService;
 
+    @Autowired
+    private AutowireCapableBeanFactory beanFactory;
+
+    @Value("${activedirectory.service.domaindn}")
+    private String defaultDomaindn;
+
+    @Value("${activedirectory.service.upndomain}")
+    private String defaultUpndomain;
+
     private String health = "Y";
+
+    private record Matched(ConnectorSpaceAdPersonDetails source, SearchResultEntry target) {
+    }
 
     public void executeTransfer() throws Exception {
 
         log.info("ServiceParameters : {}", serviceParameters);
+        log.info("TransferProperties : {}", transferProperties);
 
         Boolean running = true;
         health = "Y";
         Date date = new Date();
         Timestamp startDateTime = new Timestamp(date.getTime());
         long startTime = System.currentTimeMillis(); // 取得開始時間 (毫秒)
-        statusLogsService.record("trans", serviceParameters.getBasedn(), "匯整五區帳號",
+        statusLogsService.record(JOB_NAME, serviceParameters.getBasedn(), JOB_DESC,
                 startDateTime, running, health, 0);
 
+        LDAPConnectionPool targetConnectionPool = null;
+
         try {
-            eventLogsService.del("trans", serviceParameters.getBasedn());
-            // 針對存在五區 ad 但不在中心匯整 ou 的 person -> 新增
-            // 針對不存在五區 ad 但存在中心匯整 ou 的 person -> 刪除
-            syncOrganizationPerson();
+            eventLogsService.del(JOB_NAME, serviceParameters.getBasedn());
+
+            if (!transferProperties.isEnabled()) {
+                throw new IllegalStateException(
+                        "activedirectory.service.transfer.enabled is not true, transfer is not executed");
+            }
+
+            // 只在此 job 執行時建立匯整 AD 連線
+            targetConnectionPool = createTargetConnectionPool();
+            ActiveDirectoryService targetAdService = createTargetActiveDirectoryService(targetConnectionPool);
+
+            syncOrganizationPerson(targetAdService);
         } catch (Exception ex) {
 
-            String stackTrace = ExceptionUtils.getStackTrace(ex);
-            // 排除非 UTF-8 合法字元（尤其是 0x00 null byte）
-            stackTrace = stackTrace.replace("\u0000", "").replaceAll("[\\p{Cntrl}&&[^\r\n\t]]", "");
-            log.error("{}", stackTrace);
-            eventLogsService.record("trans", serviceParameters.getBasedn(), stackTrace, DataUtils.hash(stackTrace));
-            health = "N";
+            recordError(null, ex);
+        } finally {
+
+            if (null != targetConnectionPool)
+                targetConnectionPool.close();
         }
 
         running = false;
         long endTime = System.currentTimeMillis(); // 取得結束時間 (毫秒)
         long duration = (endTime - startTime) / 1000; // 轉換為秒數
-        statusLogsService.record("trans", serviceParameters.getBasedn(), "匯整五區帳號",
+        statusLogsService.record(JOB_NAME, serviceParameters.getBasedn(), JOB_DESC,
                 startDateTime, running, health, duration);
     }
 
-    public void syncOrganizationPerson() throws Exception {
-        log.info("Begin find all AHBDE OU person from ActiveDirectory OrganizationPerson...");
+    public void syncOrganizationPerson(ActiveDirectoryService targetAdService) throws Exception {
 
-        SearchResult searchResult = activeDirectoryService.searchOrganizationPerson(
-                serviceParameters.getTargetdn(), null, ORGANIZATIONPERSON_ATTRIBUTES);
+        String targetdn = getTargetdn();
+        String upndomain = getTargetUpndomain();
 
-        log.info("{}", searchResult);
+        // 1. 讀取匯整 AD targetdn 底下所有帳號 (key: cn 小寫)
+        log.info("Begin find all person under {} from target ActiveDirectory ...", targetdn);
 
-        // 存放cn與密碼最後變更時間
-        Map<String, Timestamp> cnMap = new HashMap<>();
-        // 目標ad的cn列表
-        List<String> cnList = new ArrayList<>();
+        SearchResult searchResult = targetAdService.searchOrganizationPerson(targetdn, null,
+                TARGET_PERSON_ATTRIBUTES);
 
-        // 要加這個，否則一筆ad cn都沒有時db會抓不出資料
-        cnList.add("");
+        Map<String, SearchResultEntry> targetMap = new HashMap<>();
         for (SearchResultEntry entry : searchResult.getSearchEntries()) {
 
-            Attribute cnAttr = entry.getAttribute("cn");
-            Attribute pwdLastSetAttr = entry.getAttribute("pwdLastSet");
-
-            if (null != cnAttr) {
-                cnList.add(cnAttr.getValue());
-                if (StringUtils.isNotEmpty(pwdLastSetAttr.getValue())
-                        && !StringUtils.equals(pwdLastSetAttr.getValue(), "0")) {
-                    cnMap.put(cnAttr.getValue(), DateTimeUtils.msADtoTimestamp(pwdLastSetAttr.getValue()));
-                }
-            }
+            String cn = entry.getAttributeValue("cn");
+            if (StringUtils.isNotBlank(cn))
+                targetMap.put(cn.toLowerCase(), entry);
         }
-        //log.info(cnMap.toString());
+        log.info("Target ActiveDirectory person size: {}", targetMap.size());
 
-        // 需新增(在資料庫找不在cn清單且沒被標註刪除、密碼不為空的資料)
-        List<ConnectorSpaceAdPersonFiaDetails> connectorSpaceAdPersonFiaDetailsListAdd = connectorSpaceAdPersonFiaDetailsRepository
-                .findAllByCnNotInAndPlaceholderAndObjectguidNotAndUnicodepwdIsNotNull(cnList, serviceParameters.getPlaceholder(),"-1");
+        // 2. 讀取來源資料
+        List<ConnectorSpaceAdPersonDetails> sourceList = loadSourcePersons();
+        log.info("Source person size: {}", sourceList.size());
 
-        log.info("ActiveDirectory OrganizationPerson will be added list size: {}", connectorSpaceAdPersonFiaDetailsListAdd.size());
+        // 3. 比對
+        List<ConnectorSpaceAdPersonDetails> addList = new ArrayList<>();
+        List<Matched> deleteList = new ArrayList<>();
+        List<Matched> modifyList = new ArrayList<>();
+        List<Matched> pwdList = new ArrayList<>();
 
-//        String passwordTest = "!QAZ2wsx3edc";
-//        byte[] unicodePwdTest = DataUtils.toQuoteUnicode(passwordTest);
-//        Date date = new Date();
-//        Timestamp timestamp = new Timestamp(date.getTime());
-//
-//        LDAPResult addResult = activeDirectoryService.addOrganizationPerson(
-//                "CN=user2,OU=AHBDE,DC=fia,DC=gov,DC=tw",
-//                "user2", "NB00002", "user2", "AHBDE",
-//                "1", "0", timestamp,
-//                "NB00002@fia.gov.tw", "NB00002",
-//                "user2", "B011A00首長室", null,
-//                null, null, null,
-//                null, null, "user2(NB00002)",
-//                unicodePwdTest, 512, "ACTIVE", "1");
+        for (ConnectorSpaceAdPersonDetails source : sourceList) {
 
-        for (ConnectorSpaceAdPersonFiaDetails connectorSpaceAdPersonFiaDetails :
-                connectorSpaceAdPersonFiaDetailsListAdd) {
+            if (StringUtils.isBlank(source.getCn())
+                    || StringUtils.equals(source.getObjectguid(), OBJECTGUID_EXCLUDED))
+                continue;
+
+            SearchResultEntry target = targetMap.get(source.getCn().toLowerCase());
+
+            // 來源已標記刪除
+            if (StringUtils.equals(source.getObjectguid(), OBJECTGUID_DELETED)) {
+
+                if (null != target)
+                    deleteList.add(new Matched(source, target));
+                continue;
+            }
+
+            // 匯整 AD 尚無此帳號
+            if (null == target) {
+
+                if (canAdd(source))
+                    addList.add(source);
+                continue;
+            }
 
             try {
+                List<String> diffAttrs = diffAttributes(source, target, upndomain);
+                if (!diffAttrs.isEmpty()) {
 
-                log.info("(Dryrun : {}) Add OrganizationPerson : {}", serviceParameters.isDryrun(),
-                        connectorSpaceAdPersonFiaDetails);
-
-                byte[] unicodePwd = "".getBytes();
-
-                if (StringUtils.isNotBlank(connectorSpaceAdPersonFiaDetails.getUnicodepwd())) {
-//                    unicodePwd = kmsClientService.decrypt(connectorSpaceAdPersonExternalDetails.getCn(),
-//                            connectorSpaceAdPersonExternalDetails.getUnicodepwd());
-                    // 2024-11-12 pwd filter 攔截到的其實是sAMAccountName
-                    unicodePwd = kmsClientService.decrypt(connectorSpaceAdPersonFiaDetails.getSamaccountname(),
-                            connectorSpaceAdPersonFiaDetails.getUnicodepwd());
-                } else {
-                    // 不管怎樣先設組預設的給它
-                    String password = "!QAZ2wsx3edc";
-                    unicodePwd = DataUtils.toQuoteUnicode(password);
+                    log.info("Person <{}> attributes changed : {}", target.getDN(), diffAttrs);
+                    modifyList.add(new Matched(source, target));
                 }
 
-                if (!serviceParameters.isDryrun()) {
-
-                    LDAPResult result = activeDirectoryService.addOrganizationPerson(
-                            //connectorSpaceAdPersonFiaDetails.getDn(),
-                            "CN="+connectorSpaceAdPersonFiaDetails.getCn()+","+serviceParameters.getTargetdn(),
-                            connectorSpaceAdPersonFiaDetails.getCn(),
-                            connectorSpaceAdPersonFiaDetails.getEmployeeid(),
-                            connectorSpaceAdPersonFiaDetails.getSn(),
-                            connectorSpaceAdPersonFiaDetails.getOu(),
-                            connectorSpaceAdPersonFiaDetails.getExtensionattribute1(),
-                            connectorSpaceAdPersonFiaDetails.getExtensionattribute2(),
-                            connectorSpaceAdPersonFiaDetails.getAccountexpires(),
-                            //connectorSpaceAdPersonFiaDetails.getUserprincipalname(),
-                            connectorSpaceAdPersonFiaDetails.getCn()+upndomain,
-                            connectorSpaceAdPersonFiaDetails.getSamaccountname(),
-                            connectorSpaceAdPersonFiaDetails.getTitle(),
-                            connectorSpaceAdPersonFiaDetails.getDepartment(),
-                            connectorSpaceAdPersonFiaDetails.getExtensionattribute10(),
-                            connectorSpaceAdPersonFiaDetails.getExtensionattribute11(),
-                            connectorSpaceAdPersonFiaDetails.getExtensionattribute12(),
-                            connectorSpaceAdPersonFiaDetails.getExtensionattribute13(),
-                            connectorSpaceAdPersonFiaDetails.getExtensionattribute14(),
-                            connectorSpaceAdPersonFiaDetails.getExtensionattribute15(),
-                            connectorSpaceAdPersonFiaDetails.getDisplayname(), unicodePwd,
-                            connectorSpaceAdPersonFiaDetails.getUseraccountcontrol(),
-                            connectorSpaceAdPersonFiaDetails.getUserparameters(),
-                            connectorSpaceAdPersonFiaDetails.getPager());
-                }
+                if (isPasswordChanged(source, target))
+                    pwdList.add(new Matched(source, target));
             } catch (Exception ex) {
 
-                String stackTrace = ExceptionUtils.getStackTrace(ex);
-                // 排除非 UTF-8 合法字元（尤其是 0x00 null byte）
-                stackTrace = stackTrace.replace("\u0000", "").replaceAll("[\\p{Cntrl}&&[^\r\n\t]]", "");
-                log.error("{}", stackTrace);
-                eventLogsService.record("trans", serviceParameters.getBasedn(), stackTrace, DataUtils.hash(stackTrace));
-                health = "N";
+                recordError(target.getDN(), ex);
             }
         }
 
-        // 需刪除(在資料庫找在cn清單中且被標記為刪除)
-        List<ConnectorSpaceAdPersonFiaDetails> connectorSpaceAdPersonFiaDetailsListDelete = connectorSpaceAdPersonFiaDetailsRepository
-                .findAllByCnInAndPlaceholderAndObjectguid(cnList, serviceParameters.getPlaceholder(),"-1");
+        log.info("Person to be added: {}, modified: {}, password changed: {}, deleted: {}",
+                addList.size(), modifyList.size(), pwdList.size(), deleteList.size());
 
-        log.info("ActiveDirectory OrganizationPerson will be deleted list size: {}", connectorSpaceAdPersonFiaDetailsListDelete.size());
+        // 4. 執行
+        addPersons(targetAdService, addList, targetdn, upndomain);
+        modifyPersons(targetAdService, modifyList, upndomain);
+        changePasswords(targetAdService, pwdList);
+        deletePersons(targetAdService, deleteList);
+    }
 
-        for (ConnectorSpaceAdPersonFiaDetails connectorSpaceAdPersonFiaDetails :
-                connectorSpaceAdPersonFiaDetailsListDelete) {
+    /**
+     * 讀取來源資料，external_details 轉成 ConnectorSpaceAdPersonDetails 統一處理 (兩者欄位相同)
+     */
+    private List<ConnectorSpaceAdPersonDetails> loadSourcePersons() {
 
-            log.info("(Dryrun : {}) Delete OrganizationPerson : {}", serviceParameters.isDryrun(),
-                    connectorSpaceAdPersonFiaDetails);
+        String source = getSource();
+        String placeholder = serviceParameters.getPlaceholder();
+
+        log.info("Load source persons from {} (placeholder: {})", source, placeholder);
+
+        List<ConnectorSpaceAdPersonDetails> sourceList = new ArrayList<>();
+
+        if (StringUtils.equalsIgnoreCase(source, SOURCE_EXTERNAL_DETAILS)) {
+
+            connectorSpaceAdPersonExternalDetailsRepository.findAllByPlaceholder(placeholder)
+                    .forEach(external -> {
+                        ConnectorSpaceAdPersonDetails details = new ConnectorSpaceAdPersonDetails();
+                        BeanUtils.copyProperties(external, details);
+                        sourceList.add(details);
+                    });
+        } else if (StringUtils.equalsIgnoreCase(source, SOURCE_DETAILS)) {
+
+            sourceList.addAll(connectorSpaceAdPersonDetailsRepository.findAllByPlaceholder(placeholder));
+        } else {
+
+            throw new IllegalArgumentException("Unknown activedirectory.service.transfer.source : " + source);
+        }
+
+        // 有指定 basedn 時，只處理該 basedn 底下的帳號
+        String basedn = serviceParameters.getBasedn();
+        if (StringUtils.isNotBlank(basedn))
+            sourceList.removeIf(details -> !StringUtils.endsWithIgnoreCase(details.getDn(), basedn));
+
+        return sourceList;
+    }
+
+    private boolean canAdd(ConnectorSpaceAdPersonDetails source) {
+
+        // 沒有密碼不新增，等有密碼再建立
+        if (StringUtils.isBlank(source.getUnicodepwd())) {
+
+            log.debug("Bypass adding person <{}> : password is blank", source.getCn());
+            return false;
+        }
+
+        // 外網來源比照 ADWS202X，只新增要同步到外網的帳號 (extensionattribute1 = 1)
+        if (StringUtils.equalsIgnoreCase(getSource(), SOURCE_EXTERNAL_DETAILS)
+                && !StringUtils.equals(source.getExtensionattribute1(), "1")) {
+
+            log.debug("Bypass adding person <{}> : extensionattribute1 is not 1", source.getCn());
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * 白名單屬性逐欄比對，回傳有差異的屬性名稱。
+     * 比對規則需與 ActiveDirectoryService.modifyOrganizationPerson 的寫入規則一致，否則會每次都判定為不同。
+     */
+    private List<String> diffAttributes(ConnectorSpaceAdPersonDetails source, SearchResultEntry target,
+            String upndomain) {
+
+        List<String> diffAttrs = new ArrayList<>();
+
+        compare(diffAttrs, target, "employeeID", source.getEmployeeid(), false);
+
+        // sn 為系統保護屬性，modify 不會寫入空值
+        if (StringUtils.isNotEmpty(source.getSn()))
+            compare(diffAttrs, target, "sn", source.getSn(), false);
+
+        compare(diffAttrs, target, "ou", source.getOu(), false);
+        compare(diffAttrs, target, "extensionAttribute1", source.getExtensionattribute1(), false);
+        compare(diffAttrs, target, "extensionAttribute2", source.getExtensionattribute2(), false);
+
+        // modify 不會清除 accountExpires，來源為空時不比對
+        if (null != source.getAccountexpires()) {
+
+            String actual = target.getAttributeValue("accountExpires");
+            String expected = DateTimeUtils.timestamptoMsAD(source.getAccountexpires());
+            if (!StringUtils.equals(StringUtils.trimToNull(actual), expected))
+                diffAttrs.add("accountExpires");
+        }
+
+        compare(diffAttrs, target, "userPrincipalName", source.getCn() + upndomain, true);
+
+        // modify 只在 sn 有值時才寫入 sAMAccountName
+        if (StringUtils.isNotEmpty(source.getSn()))
+            compare(diffAttrs, target, "sAMAccountName", source.getSamaccountname(), true);
+
+        compare(diffAttrs, target, "title", source.getTitle(), false);
+        compare(diffAttrs, target, "department", source.getDepartment(), false);
+        compare(diffAttrs, target, "extensionAttribute10", source.getExtensionattribute10(), false);
+        compare(diffAttrs, target, "extensionAttribute11", source.getExtensionattribute11(), false);
+        compare(diffAttrs, target, "extensionAttribute12", source.getExtensionattribute12(), false);
+        compare(diffAttrs, target, "extensionAttribute13", source.getExtensionattribute13(), false);
+        compare(diffAttrs, target, "extensionAttribute14", source.getExtensionattribute14(), false);
+        compare(diffAttrs, target, "extensionAttribute15", source.getExtensionattribute15(), false);
+        compare(diffAttrs, target, "displayName", source.getDisplayname(), false);
+
+        // userAccountControl 只比對啟用/停用
+        String actualUac = target.getAttributeValue("userAccountControl");
+        boolean actualDisabled = StringUtils.isNumeric(actualUac)
+                && (Integer.parseInt(actualUac) & UAC_ACCOUNTDISABLE) != 0;
+        boolean expectedDisabled = (source.getUseraccountcontrol() & UAC_ACCOUNTDISABLE) != 0;
+        if (actualDisabled != expectedDisabled)
+            diffAttrs.add("userAccountControl");
+
+        compare(diffAttrs, target, "userParameters", source.getUserparameters(), false);
+        compare(diffAttrs, target, "pager", source.getPager(), false);
+
+        return diffAttrs;
+    }
+
+    private void compare(List<String> diffAttrs, SearchResultEntry target, String attribute, String expected,
+            boolean ignoreCase) {
+
+        // 空字串與屬性不存在視為相同
+        String expectedValue = StringUtils.trimToNull(expected);
+        String actualValue = StringUtils.trimToNull(target.getAttributeValue(attribute));
+
+        boolean equal = ignoreCase ? StringUtils.equalsIgnoreCase(expectedValue, actualValue)
+                : StringUtils.equals(expectedValue, actualValue);
+
+        if (!equal)
+            diffAttrs.add(attribute);
+    }
+
+    private boolean isPasswordChanged(ConnectorSpaceAdPersonDetails source, SearchResultEntry target) {
+
+        if (StringUtils.isBlank(source.getUnicodepwd()) || null == source.getPwdlastset())
+            return false;
+
+        // 匯整 AD 沒有密碼變更時間 (或為 0：下次登入須變更密碼) 一律覆寫
+        Timestamp targetPwdlastset = getTargetPwdlastset(target);
+        if (null == targetPwdlastset)
+            return true;
+
+        long bufferMillis = transferProperties.getPwdBufferMinutes() * 60_000L;
+
+        return source.getPwdlastset().getTime() > targetPwdlastset.getTime() - bufferMillis;
+    }
+
+    private Timestamp getTargetPwdlastset(SearchResultEntry target) {
+
+        String pwdLastSet = target.getAttributeValue("pwdLastSet");
+
+        if (StringUtils.isBlank(pwdLastSet) || StringUtils.equals(pwdLastSet, "0"))
+            return null;
+
+        return DateTimeUtils.msADtoTimestamp(pwdLastSet);
+    }
+
+    private void addPersons(ActiveDirectoryService targetAdService, List<ConnectorSpaceAdPersonDetails> addList,
+            String targetdn, String upndomain) {
+
+        for (ConnectorSpaceAdPersonDetails source : addList) {
+
+            String dn = null;
 
             try {
-                if (!serviceParameters.isDryrun()) {
+                dn = new DN(new RDN("CN", source.getCn()), new DN(targetdn)).toString();
 
-                    // removing ad user
-                    LDAPResult result = activeDirectoryService.
-                            removeOrganizationPerson("CN="+connectorSpaceAdPersonFiaDetails.getCn()+","+serviceParameters.getTargetdn());
+                log.info("(Dryrun : {}) Add person <{}>", serviceParameters.isDryrun(), dn);
 
-                    log.info("result = {}", result);
-                }
+                if (serviceParameters.isDryrun())
+                    continue;
+
+                // pwd filter 攔截到的其實是 sAMAccountName
+                byte[] unicodePwd = kmsClientService.decrypt(source.getSamaccountname(), source.getUnicodepwd());
+
+                LDAPResult result = targetAdService.addOrganizationPerson(dn, source.getCn(),
+                        source.getEmployeeid(), source.getSn(), source.getOu(), source.getExtensionattribute1(),
+                        source.getExtensionattribute2(), source.getAccountexpires(), source.getCn() + upndomain,
+                        source.getSamaccountname(), source.getTitle(), source.getDepartment(),
+                        source.getExtensionattribute10(), source.getExtensionattribute11(),
+                        source.getExtensionattribute12(), source.getExtensionattribute13(),
+                        source.getExtensionattribute14(), source.getExtensionattribute15(),
+                        source.getDisplayname(), unicodePwd, source.getUseraccountcontrol(),
+                        source.getUserparameters(), source.getPager());
+
+                checkResult(dn, "add", result);
             } catch (Exception ex) {
 
-                String stackTrace = ExceptionUtils.getStackTrace(ex);
-                // 排除非 UTF-8 合法字元（尤其是 0x00 null byte）
-                stackTrace = stackTrace.replace("\u0000", "").replaceAll("[\\p{Cntrl}&&[^\r\n\t]]", "");
-                log.error("{}", stackTrace);
-                eventLogsService.record("trans", serviceParameters.getBasedn(), stackTrace, DataUtils.hash(stackTrace));
-                health = "N";
-            }
-        }
-
-        // 密碼需更新(從資料庫中找尋未標記刪除且24小時內有變更密碼的人)
-        Timestamp currentTimestamp = new Timestamp(System.currentTimeMillis());
-        Calendar calendar = Calendar.getInstance();
-        calendar.setTime(currentTimestamp);
-        calendar.add(Calendar.DAY_OF_MONTH, -1);  // 减去 1 天
-        Timestamp oneDayBefore = new Timestamp(calendar.getTimeInMillis());
-
-        List<ConnectorSpaceAdPersonFiaDetails> connectorSpaceAdPersonFiaDetailsListPwdSync = connectorSpaceAdPersonFiaDetailsRepository
-                .findAllByObjectguidNotAndPwdlastsetAfter("-1",oneDayBefore);
-
-        log.info("ActiveDirectory OrganizationPerson pwd changed in one day list size: {}", connectorSpaceAdPersonFiaDetailsListPwdSync.size());
-
-        for (ConnectorSpaceAdPersonFiaDetails connectorSpaceAdPersonFiaPwdSync :
-                connectorSpaceAdPersonFiaDetailsListPwdSync) {
-
-            if (connectorSpaceAdPersonFiaPwdSync.getPwdlastset().after(cnMap.get(connectorSpaceAdPersonFiaPwdSync.getCn()))) {
-                log.info("(Dryrun : {}) PwdSync OrganizationPerson : {}", serviceParameters.isDryrun(),
-                        connectorSpaceAdPersonFiaPwdSync);
-
-                // 更新密碼
-                try {
-                    if (!serviceParameters.isDryrun()) {
-                        // pwd filter攔載到的其實是 samAccountName
-                        byte[] unicodePwd = kmsClientService.decrypt(connectorSpaceAdPersonFiaPwdSync.getSamaccountname(),
-                                connectorSpaceAdPersonFiaPwdSync.getUnicodepwd());
-
-                        LDAPResult result = activeDirectoryService.changeUserPassword(
-                                "CN="+connectorSpaceAdPersonFiaPwdSync.getCn()+","+serviceParameters.getTargetdn(),
-                                unicodePwd,
-                                connectorSpaceAdPersonFiaPwdSync.getUnicodepwdHash(),
-                                connectorSpaceAdPersonFiaPwdSync.getPwdlastset(),
-                                cnMap.get(connectorSpaceAdPersonFiaPwdSync.getCn()));
-
-                        log.info("result = {}", result);
-
-                        result = activeDirectoryService
-                                .unlockOrganizationPerson("CN="+connectorSpaceAdPersonFiaPwdSync.getCn()+","+serviceParameters.getTargetdn());
-
-                        log.info("result = {}", result);
-                    }
-                } catch (Exception ex) {
-
-                    String stackTrace = ExceptionUtils.getStackTrace(ex);
-                    // 排除非 UTF-8 合法字元（尤其是 0x00 null byte）
-                    stackTrace = stackTrace.replace("\u0000", "").replaceAll("[\\p{Cntrl}&&[^\r\n\t]]", "");
-                    log.error("{}", stackTrace);
-                    eventLogsService.record("trans", serviceParameters.getBasedn(), stackTrace, DataUtils.hash(stackTrace));
-                    health = "N";
-                }
+                recordError(dn, ex);
             }
         }
     }
 
+    private void modifyPersons(ActiveDirectoryService targetAdService, List<Matched> modifyList,
+            String upndomain) {
+
+        for (Matched matched : modifyList) {
+
+            ConnectorSpaceAdPersonDetails source = matched.source();
+            String dn = matched.target().getDN();
+
+            try {
+                log.info("(Dryrun : {}) Modify person <{}>", serviceParameters.isDryrun(), dn);
+
+                if (serviceParameters.isDryrun())
+                    continue;
+
+                LDAPResult result = targetAdService.modifyOrganizationPerson(dn, source.getCn(),
+                        source.getEmployeeid(), source.getSn(), source.getOu(), source.getExtensionattribute1(),
+                        source.getExtensionattribute2(), source.getAccountexpires(), source.getCn() + upndomain,
+                        source.getSamaccountname(), source.getTitle(), source.getDepartment(),
+                        source.getExtensionattribute10(), source.getExtensionattribute11(),
+                        source.getExtensionattribute12(), source.getExtensionattribute13(),
+                        source.getExtensionattribute14(), source.getExtensionattribute15(),
+                        source.getDisplayname(), source.getUseraccountcontrol(), source.getUserparameters(),
+                        source.getPager());
+
+                checkResult(dn, "modify", result);
+            } catch (Exception ex) {
+
+                recordError(dn, ex);
+            }
+        }
+    }
+
+    private void changePasswords(ActiveDirectoryService targetAdService, List<Matched> pwdList) {
+
+        for (Matched matched : pwdList) {
+
+            ConnectorSpaceAdPersonDetails source = matched.source();
+            String dn = matched.target().getDN();
+            Timestamp targetPwdlastset = getTargetPwdlastset(matched.target());
+
+            try {
+                log.info("(Dryrun : {}) Change password <{}> source pwdlastset ({}), target pwdlastset ({})",
+                        serviceParameters.isDryrun(), dn, source.getPwdlastset(), targetPwdlastset);
+
+                if (serviceParameters.isDryrun())
+                    continue;
+
+                // pwd filter 攔截到的其實是 sAMAccountName
+                byte[] unicodePwd = kmsClientService.decrypt(source.getSamaccountname(), source.getUnicodepwd());
+
+                LDAPResult result = targetAdService.changeUserPassword(dn, unicodePwd,
+                        source.getUnicodepwdHash(), source.getPwdlastset(), targetPwdlastset);
+                checkResult(dn, "change password", result);
+
+                result = targetAdService.unlockOrganizationPerson(dn);
+                checkResult(dn, "unlock", result);
+            } catch (Exception ex) {
+
+                recordError(dn, ex);
+            }
+        }
+    }
+
+    private void deletePersons(ActiveDirectoryService targetAdService, List<Matched> deleteList) {
+
+        if (deleteList.isEmpty())
+            return;
+
+        if (!serviceParameters.isRemoveAduserEnabled()) {
+
+            log.info("activedirectory.service.removeuser.enabled is false, bypass deleting {} person(s)",
+                    deleteList.size());
+            return;
+        }
+
+        // 超過上限整批不刪，避免來源資料異常時誤刪
+        if (deleteList.size() >= serviceParameters.getRemoveAduserMaxlimit()) {
+
+            String message = "Person to be deleted (" + deleteList.size() + ") is over max limit ("
+                    + serviceParameters.getRemoveAduserMaxlimit() + "), bypass deleting";
+            log.warn(message);
+            recordEvent(message);
+            return;
+        }
+
+        for (Matched matched : deleteList) {
+
+            String dn = matched.target().getDN();
+
+            try {
+                log.info("(Dryrun : {}) Delete person <{}>", serviceParameters.isDryrun(), dn);
+
+                if (serviceParameters.isDryrun())
+                    continue;
+
+                LDAPResult result = targetAdService.removeOrganizationPerson(dn);
+                checkResult(dn, "delete", result);
+            } catch (Exception ex) {
+
+                recordError(dn, ex);
+            }
+        }
+    }
+
+    private void checkResult(String dn, String action, LDAPResult result) {
+
+        log.info("{} <{}> result = {}", action, dn, result);
+
+        if (null == result || !ResultCode.SUCCESS.equals(result.getResultCode())) {
+
+            String message = "dn: " + dn + "\n" + action + " failed : " + result;
+            log.error(message);
+            recordEvent(message);
+        }
+    }
+
+    private void recordError(String dn, Exception ex) {
+
+        String stackTrace = ExceptionUtils.getStackTrace(ex);
+        if (null != dn)
+            stackTrace = "dn: " + dn + "\n" + stackTrace;
+        // 排除非 UTF-8 合法字元（尤其是 0x00 null byte）
+        stackTrace = stackTrace.replace("\u0000", "").replaceAll("[\\p{Cntrl}&&[^\r\n\t]]", "");
+        log.error("{}", stackTrace);
+        recordEvent(stackTrace);
+    }
+
+    /**
+     * 寫入 event_logs 並將 health 設為 N，寫入失敗不影響後續處理
+     */
+    private void recordEvent(String message) {
+
+        health = "N";
+
+        try {
+            eventLogsService.record(JOB_NAME, serviceParameters.getBasedn(), message, DataUtils.hash(message));
+        } catch (Exception ex) {
+
+            log.error("record event log failed : {}", ExceptionUtils.getStackTrace(ex));
+        }
+    }
+
+    /**
+     * 建立匯整 AD 連線 (不註冊為 Spring bean，避免其他 job 啟動時連線)
+     */
+    private LDAPConnectionPool createTargetConnectionPool() throws Exception {
+
+        TransferProperties.Ldap ldap = transferProperties.getLdap();
+
+        if (StringUtils.isBlank(ldap.getHost()) || StringUtils.isBlank(ldap.getUsername()))
+            throw new IllegalStateException(
+                    "activedirectory.service.transfer.ldap.host / username is not configured");
+
+        String[] hosts = Arrays.stream(ldap.getHost().split(","))
+                .map(String::trim)
+                .filter(StringUtils::isNotBlank)
+                .toArray(String[]::new);
+        int[] ports = new int[hosts.length];
+        Arrays.fill(ports, ldap.getPort());
+
+        LDAPConnectionOptions connectionOptions = new LDAPConnectionOptions();
+        connectionOptions.setConnectTimeoutMillis(ldap.getConnectTimeoutMs());
+
+        SocketFactory socketFactory = null;
+
+        if (ldap.isSecure()) {
+
+            SSLUtil sslUtil = new SSLUtil(new FakeX509TrustManager());
+            socketFactory = sslUtil.createSSLSocketFactory();
+        }
+
+        // 不使用 RoundRobin，避免同一輪作業分散到不同 DC 而受 AD 複寫延遲影響
+        FailoverServerSet serverSet = new FailoverServerSet(hosts, ports, socketFactory, connectionOptions);
+        SimpleBindRequest bindRequest = new SimpleBindRequest(ldap.getUsername(), ldap.getPassword());
+
+        LDAPConnectionPool connectionPool = new LDAPConnectionPool(serverSet, bindRequest, 1,
+                Math.max(1, ldap.getPoolSize()));
+
+        connectionPool.setRetryFailedOperationsDueToInvalidConnections(true);
+
+        LDAPConnection connection = connectionPool.getConnection();
+        log.info("Target LDAP hosts : {}, connected to : {}:{}", Arrays.toString(hosts),
+                connection.getConnectedAddress(), connection.getConnectedPort());
+        connectionPool.releaseConnection(connection);
+
+        return connectionPool;
+    }
+
+    private ActiveDirectoryService createTargetActiveDirectoryService(LDAPConnectionPool connectionPool) {
+
+        ActiveDirectoryService service = new ActiveDirectoryService(connectionPool);
+
+        // 注入 @Value 設定與 auditLogsService
+        beanFactory.autowireBean(service);
+
+        String domaindn = getTargetDomaindn();
+        service.setDomaindn(domaindn);
+        // 新增帳號前的 UPN 重複檢查範圍改為整個匯整 AD domain (匯整 AD 不一定有 OU=MOF)
+        service.setMofdn(domaindn);
+
+        return service;
+    }
+
+    private String getSource() {
+
+        if (StringUtils.isNotBlank(transferProperties.getSource()))
+            return transferProperties.getSource().trim();
+
+        return StringUtils.equalsIgnoreCase(serviceParameters.getPlaceholder(), "external")
+                ? SOURCE_EXTERNAL_DETAILS
+                : SOURCE_DETAILS;
+    }
+
+    private String getTargetdn() {
+
+        return StringUtils.defaultIfBlank(transferProperties.getTargetdn(), serviceParameters.getTargetdn());
+    }
+
+    private String getTargetDomaindn() {
+
+        return StringUtils.defaultIfBlank(transferProperties.getDomaindn(), defaultDomaindn);
+    }
+
+    private String getTargetUpndomain() {
+
+        return StringUtils.defaultIfBlank(transferProperties.getUpndomain(), defaultUpndomain);
+    }
 }
