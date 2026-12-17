@@ -22,8 +22,13 @@ mkdir -p logs
 echo "### [$site/$zone] $job"
 echo "$cmd" | head -3 | cut -c1-250
 start=$(date +%s)
+# LDAP_PROXY=10.22.242.41：外網 job 改連 ldap-proxy（拿掉 userParameters），job 指令與 yml 不變
+envopt=()
+if [ -n "${LDAP_PROXY:-}" ] && [ "$zone" = 外網 ]; then
+  envopt=(-e "JAVA_TOOL_OPTIONS=-Dspring.ldap.host=$LDAP_PROXY")
+fi
 # 與 Jenkins 執行 shell step 相同：在 workspace 目錄、以 jenkins 使用者、bash -xe 之外直接執行
-docker exec -i -u jenkins -w /var/jenkins_home adsync-jenkins-1 bash -s > "$log" 2>&1 <<EOF
+docker exec -i "${envopt[@]}" -u jenkins -w /var/jenkins_home adsync-jenkins-1 bash -s > "$log" 2>&1 <<EOF
 $cmd
 EOF
 rc=$?

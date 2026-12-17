@@ -86,6 +86,31 @@ services:
     networks:
       net-ex: { ipv4_address: 10.22.242.40 }
 
+  # 測試用 LDAPS 代理：拿掉 Samba 不接受的 userParameters 後轉發（tools/ldap-proxy/LdapStripProxy.java）
+  # profile proxy：外網 job 以 LDAP_PROXY=10.22.242.41 跑時才經過它，:636 → samba-ex、:1636 → samba-trans
+  # unboundid-ldapsdk 直接取自 sync jar，與程式用的版本相同
+  ldap-proxy:
+    <<: *common
+    image: adsync/jenkins:lts-jdk21-corretto
+    profiles: [ proxy ]
+    hostname: ldap-proxy
+    working_dir: /tmp
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        lib=$$(jar tf /app/cht-activedirectory-sync-connector-1.0.jar | grep 'BOOT-INF/lib/unboundid-ldapsdk')
+        jar xf /app/cht-activedirectory-sync-connector-1.0.jar "$$lib"
+        keytool -genkeypair -alias proxy -keyalg RSA -dname CN=ldap-proxy -validity 3650 \
+          -storetype PKCS12 -keystore /tmp/proxy.p12 -storepass changeit >/dev/null 2>&1
+        exec java -Xmx256m -cp "/tmp/$$lib" /proxy/LdapStripProxy.java /tmp/proxy.p12 changeit \
+          636=10.22.242.39:636 1636=10.22.242.40:636
+    volumes:
+      - ./tools/ldap-proxy:/proxy:ro
+      - ./app/activedirectory_sync:/app:ro
+    networks:
+      net-ex: { ipv4_address: 10.22.242.41 }
+
   # ---------- DB ----------
   # image 預設 adsync/postgres:16（tools/build-pg-oci.sh 產生的單層版，即正式 postgres.oci）
   # 測試舊版：PG_IMAGE=adsync/postgres:16.12 docker compose up -d pg-in pg-ce pg-ex

@@ -13,6 +13,10 @@ MOF="OU=AHBDE,$D"
 U="CN=TRANSIDMAdmin,OU=AP,$D"
 P='1qaz@WSX3edc'
 BASEDN='OU=MOF,DC=entbca,DC=gov,DC=tw'
+# LDAP_PROXY 有設時 205 經 ldap-proxy:1636 寫入 samba-trans（拿掉 userParameters，新增才會成功）
+TH=$H; TP=636
+[ -n "${LDAP_PROXY:-}" ] && { TH=$LDAP_PROXY; TP=1636; }
+echo "== 205 target ldap: $TH:$TP"
 mkdir -p logs
 
 # 每次都從空的匯整 AD 開始（只清內容不刪目錄：Docker Desktop 的 bind mount 綁定原目錄）
@@ -33,7 +37,8 @@ run205() {  # $1=標籤 $2...=額外 -D 參數
     -Dactivedirectory.service.transfer.enabled=true \
     -Dactivedirectory.service.transfer.domaindn="$D" \
     -Dactivedirectory.service.transfer.upndomain=@fia.gov.tw \
-    -Dactivedirectory.service.transfer.ldap.host=$H \
+    -Dactivedirectory.service.transfer.ldap.host=$TH \
+    -Dactivedirectory.service.transfer.ldap.port=$TP \
     -Dactivedirectory.service.transfer.ldap.username="$U" \
     -Dactivedirectory.service.transfer.ldap.password="$P" \
     "$@" \

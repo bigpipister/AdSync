@@ -12,7 +12,9 @@ run_java() {  # $1=in|ex $2=job name $3=basedn
   local yml=/var/jenkins_home/activedirectory_sync/application-B01$1.yml
   local log="logs/$(date +%Y%m%d-%H%M%S)_B01_$1_$2.log"
   local start=$(date +%s)
-  docker exec -u jenkins -w /var/jenkins_home adsync-jenkins-1 java -jar \
+  local proxyopt=()   # LDAP_PROXY：外網改連 ldap-proxy，同 run-job.sh
+  [ -n "${LDAP_PROXY:-}" ] && [ "$1" = ex ] && proxyopt=(-e "JAVA_TOOL_OPTIONS=-Dspring.ldap.host=$LDAP_PROXY")
+  docker exec "${proxyopt[@]}" -u jenkins -w /var/jenkins_home adsync-jenkins-1 java -jar \
     -Dspring.config.additional-location=$yml \
     -Dkms.client.jceks.name=/var/jenkins_home/activedirectory_sync/adws.jceks \
     /var/jenkins_home/activedirectory_sync/cht-activedirectory-sync-connector-1.0.jar \

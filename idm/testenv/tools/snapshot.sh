@@ -22,8 +22,9 @@ case "${1:-}" in
     ./adsync.sh stop >/dev/null
     # 保留目錄本身只換內容：Docker Desktop 的 bind mount 綁定原目錄，目錄被刪掉重建後容器會掛載失敗
     asroot "for v in $VOLS; do mkdir -p volumes/\$v && find volumes/\$v -mindepth 1 -delete && cp -a snapshots/$n/\$v/. volumes/\$v/; done"
-    # 一併移除舊容器，讓 compose 以新的掛載重建
+    # 一併移除舊容器，讓 compose 以新的掛載重建；ldap-proxy 代管的值只在記憶體，AD 還原後要清掉
     docker compose rm -f pg-in pg-ce pg-ex samba-in samba-ex >/dev/null 2>&1
+    docker compose --profile proxy rm -sf ldap-proxy >/dev/null 2>&1
     echo "restored snapshots/$n"
     ;;
   list) ls -1 snapshots 2>/dev/null || true ;;

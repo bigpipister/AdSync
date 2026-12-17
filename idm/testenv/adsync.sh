@@ -73,10 +73,10 @@ case "${1:-}" in
     $DC up -d pg-in pg-ex pg-ce
     sleep 5; tools/pg-refresh-collation.sh --if-needed
     ;;
-  stop)   $DC --profile pwd --profile trans stop ;;
-  status) $DC --profile pwd --profile trans ps -a; docker stats --no-stream $($DC --profile pwd --profile trans ps -q) 2>/dev/null || true ;;
+  stop)   $DC --profile pwd --profile trans --profile proxy stop ;;
+  status) $DC --profile pwd --profile trans --profile proxy ps -a; docker stats --no-stream $($DC --profile pwd --profile trans --profile proxy ps -q) 2>/dev/null || true ;;
   reset)
-    $DC --profile pwd --profile trans down -v      # -v：一併刪 interceptor 的匿名 volume（jenkins image 宣告的 /var/jenkins_home）
+    $DC --profile pwd --profile trans --profile proxy down -v      # -v：一併刪 interceptor 的匿名 volume（jenkins image 宣告的 /var/jenkins_home）
     asroot "rm -rf volumes"
     echo "volumes 已清除，請重新 ./adsync.sh init"
     ;;
