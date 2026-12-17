@@ -1,0 +1,60 @@
+升版順序:  外網 -> 中介 -> 內網
+
+升版前請先完成全機備份（VM snapshot / 整機備份）
+
+(1) 將 update_20261202.tar  解壓縮至維運帳號家目錄下
+
+
+(2) 停止 IDM 服務並備份
+
+    sudo podman rm -f jenkins postgres pgadmin4
+    sudo mkdir -p /apps/adws/backup
+    sudo tar -cpzf /apps/adws/backup/jenkins_$(date +%F).tgz -C /apps/adws jenkins
+    sudo tar -cpzf /apps/adws/backup/idmdb_$(date +%F).tgz -C /apps/adws idmdb
+
+
+(3) 保留舊 image 並匯入新 image
+
+    cd ~/update_20261202
+    sudo podman tag docker.io/jenkins/jenkins:latest docker.io/jenkins/jenkins:old
+    sudo podman tag docker.io/library/postgres:16   docker.io/library/postgres:old
+    sudo podman load -i jenkins.oci
+    sudo podman load -i postgres.oci
+
+
+(4) 啟動 IDM 服務
+
+    sudo bash /usr/local/bin/start-podman-services.sh     # 重建 postgres、jenkins、pgadmin4 container
+
+(5) 確認服務已正常啟動
+
+    sudo podman ps -a
+
+    正常結果（看 STATUS 欄，三個都是 Up，時間為啟動到現在的秒數/分鐘數；CONTAINER ID 每台不同）：
+
+    CONTAINER ID  IMAGE                               COMMAND     CREATED         STATUS         PORTS       NAMES
+    3f2a1b9c8d7e  docker.io/library/postgres:16       postgres    50 seconds ago  Up 45 seconds              postgres
+    8e7d6c5b4a39  docker.io/jenkins/jenkins:latest                49 seconds ago  Up 44 seconds              jenkins
+    1a2b3c4d5e6f  docker.io/dpage/pgadmin4:8.10                   49 seconds ago  Up 44 seconds              pgadmin4
+
+    異常：出現 Exited（例如 Exited (1) 10 seconds ago），用 sudo podman logs <名稱> | tail -50 查看原因。
+
+(6) PostgreSQL 檢查
+
+    sudo podman exec postgres psql -U idmdb -d idmdb -Atc 'show server_version'   # 應為 16.16 (Debian 16.16-1.pgdg13+1)
+
+    sudo podman exec postgres psql -U idmdb -d idmdb -c 'REINDEX DATABASE idmdb'  # 16.16 release note 建議
+   
+(7) Jenkins 檢查
+
+    sudo podman exec jenkins java -version           # 應為 Corretto-21.0.13.1.2
+
+(8) 移除舊版image
+    
+    sudo podman rmi docker.io/jenkins/jenkins:old docker.io/library/postgres:old
+    sudo podman images        # 應只剩 jenkins:latest、postgres:16、pgadmin4:8.10
+
+驗證: 依 外網 -> 中介 -> 內網 升版完後
+
+    進入內網 jenkins 手動執行系統檢測，看寄出的 mail report 是否都顯示正常
+
