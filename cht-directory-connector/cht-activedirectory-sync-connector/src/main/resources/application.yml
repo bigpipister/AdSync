@@ -75,10 +75,10 @@ activedirectory:
       # 來源資料表：details (connector_space_ad_person_details) / external_details (connector_space_ad_person_external_details)
       # 留空則依 placeholder 決定：inner -> details, external -> external_details
       source:
-      # 匯整 AD 的 domain、UPN 後綴與帳號放置位置 (帳號 DN = CN=<cn>,<targetdn>)
+      # 匯整 AD 的 domain 與 UPN 後綴
       domaindn: "DC=fia,DC=gov,DC=tw"
       upndomain: "@fia.gov.tw"
-      targetdn: "OU=AHBDE,DC=fia,DC=gov,DC=tw"
+      # 帳號放置位置沿用 activedirectory.service.targetdn，可用 -targetdn 覆蓋 (帳號 DN = CN=<cn>,<targetdn>)
       # 密碼比對緩衝 (分鐘)：來源 pwdlastset > 匯整 AD pwdLastSet - 緩衝 即覆寫密碼
       pwd-buffer-minutes: 0
       ldap:

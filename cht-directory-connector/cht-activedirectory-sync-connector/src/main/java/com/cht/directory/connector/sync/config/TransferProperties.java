@@ -26,9 +26,6 @@ public class TransferProperties {
     // 匯整 AD 帳號的 UPN 後綴，留空沿用 activedirectory.service.upndomain
     private String upndomain;
 
-    // 帳號放置位置，留空沿用 activedirectory.service.targetdn
-    private String targetdn;
-
     // 密碼比對緩衝 (分鐘)
     private int pwdBufferMinutes = 0;
 

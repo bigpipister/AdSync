@@ -643,9 +643,12 @@ public class ActiveDirectoryTransferService {
                 : SOURCE_DETAILS;
     }
 
+    /**
+     * 帳號放置位置：activedirectory.service.targetdn，可用 -targetdn 覆蓋
+     */
     private String getTargetdn() {
 
-        return StringUtils.defaultIfBlank(transferProperties.getTargetdn(), serviceParameters.getTargetdn());
+        return serviceParameters.getTargetdn();
     }
 
     private String getTargetDomaindn() {
