@@ -1,5 +1,5 @@
 #!/bin/bash
-# 檢查 Jenkins image 的 GCB 修正是否生效（最終檔案系統 + 各 layer 是否仍殘留）
+# 檢查 image（Jenkins / PostgreSQL）的 GCB 修正是否生效（最終檔案系統 + 各 layer 是否仍殘留）
 IMG=${1:-docker.io/jenkins/jenkins:latest}
 echo "== 最終檔案系統 ($IMG)"
 docker run --rm --user 0 --entrypoint sh "$IMG" -c '

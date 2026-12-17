@@ -67,10 +67,12 @@ services:
       net-ex: { ipv4_address: 10.22.242.39 }
 
   # ---------- DB ----------
+  # image 預設 adsync/postgres:16（tools/build-pg-oci.sh 產生的單層版，即正式 postgres.oci）
+  # 測試舊版：PG_IMAGE=adsync/postgres:16.12 docker compose up -d pg-in pg-ce pg-ex
   pg-in:
     <<: *common
     build: ./images/postgres
-    image: adsync/postgres:16.12
+    image: ${PG_IMAGE:-adsync/postgres:16}
     volumes:
       - ./volumes/pg-in:/var/lib/postgresql/data
     networks:
@@ -78,7 +80,7 @@ services:
 
   pg-ex:
     <<: *common
-    image: adsync/postgres:16.12
+    image: ${PG_IMAGE:-adsync/postgres:16}
     depends_on: [ pg-in ]
     volumes:
       - ./volumes/pg-ex:/var/lib/postgresql/data
@@ -87,7 +89,7 @@ services:
 
   pg-ce:
     <<: *common
-    image: adsync/postgres:16.12
+    image: ${PG_IMAGE:-adsync/postgres:16}
     depends_on: [ pg-in, jenkins ]
     network_mode: "service:jenkins"
     volumes:

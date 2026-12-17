@@ -76,7 +76,7 @@ case "${1:-}" in
   stop)   $DC --profile pwd stop ;;
   status) $DC --profile pwd ps -a; docker stats --no-stream $($DC --profile pwd ps -q) 2>/dev/null || true ;;
   reset)
-    $DC --profile pwd down
+    $DC --profile pwd down -v       # -v：一併刪 interceptor 的匿名 volume（jenkins image 宣告的 /var/jenkins_home）
     asroot "rm -rf volumes"
     echo "volumes 已清除，請重新 ./adsync.sh init"
     ;;

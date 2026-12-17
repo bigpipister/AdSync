@@ -1,5 +1,5 @@
 # 以官方 Postgres 為基底，移除 /var/log/{lastlog,wtmp,btmp}
-FROM docker.io/library/postgres:16.12
+FROM docker.io/library/postgres:16.16
 
 USER root
 

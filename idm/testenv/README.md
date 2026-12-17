@@ -16,7 +16,7 @@ net-in / net-ex 為 internal 網路：互不相通也不能連外。
 
 ## 部署到新主機（seed / app 不進 git）
 
-188 的 `~/AdSync` 已備妥。要在別台重建時，從本機把下列檔案放到對應位置後再 `./adsync.sh init`：
+目前放在 188:13322（WSL，內網 192.168.50.17）的 `~/AdSync`（2026-11-26 由 11322 搬來，11322 已清除）。要在別台重建時，從本機把下列檔案放到對應位置後再 `./adsync.sh init`：
 
 | 放到 | 來源（本機 AdSync 資料夾） |
 |---|---|
@@ -39,7 +39,7 @@ net-in / net-ex 為 internal 網路：互不相通也不能連外。
 ./adsync.sh deploy-jar /path/to/cht-activedirectory-sync-connector-1.0.jar
 ```
 
-Jenkins UI：在自己電腦 `ssh -p 11322 -L 18080:127.0.0.1:18080 tsunghsien@220.135.214.188`，瀏覽 http://localhost:18080
+Jenkins UI：在自己電腦 `ssh -p 13322 -L 18080:127.0.0.1:18080 tsunghsien@220.135.214.188`，瀏覽 http://localhost:18080
 （帳號 admin，密碼同正式環境 `idm/jenkins/password.txt`）。B01 job 匯入時維持原本的停用狀態；「系統檢測」因會寄信，強制停用。
 
 ## 測試工具
@@ -54,7 +54,13 @@ tools/run-squash.sh                                 # 把測過的 Jenkins image
                                                     #   tag 為 docker.io/jenkins/jenkins:latest（給正式環境 podman load），並換給測試環境使用
 tools/verify-squash.sh                              # 驗證單層 image：設定與多層版一致、GCB、啟動後跑 job
 tools/check-gcb.sh [image]                          # 檢查 GCB 修正（lastlog/wtmp/btmp、shadow 權限、gid=42）
+tools/build-pg-oci.sh [16.16]                       # 以 images/postgres/Dockerfile（換 FROM 版本）buildah --squash --layers=false
+                                                    #   匯出 export/postgres.oci（tag docker.io/library/postgres:16），載回為 adsync/postgres:16
+tools/test-pg-upgrade.sh <舊image> <新image>        # PG 置換測試：備份資料目錄 → 換 image 重建 → 筆數比對、log、REINDEX、B01 流程、密碼攔截、GCB
+tools/run-pg-upgrade.sh [舊正式oci] [版本]           # 上面兩支串起來：先以正式舊 image 啟動，再 build 新版並置換
 ```
+
+PG image 預設 `adsync/postgres:16`；要用其他 image 啟動：`PG_IMAGE=adsync/postgres:16.12 ./adsync.sh up`。
 
 job 執行 log 在 `logs/`。
 
