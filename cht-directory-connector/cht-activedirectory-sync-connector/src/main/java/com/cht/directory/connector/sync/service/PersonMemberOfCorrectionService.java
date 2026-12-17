@@ -51,7 +51,8 @@ public class PersonMemberOfCorrectionService {
 
         for (ConnectorSpaceAdPersonDetails connectorSpaceAdPersonDetails : connectorSpaceAdPersonDetailsList) {
             String groupDn = adDirectoryService.getGroupDn(connectorSpaceAdPersonDetails.getDn());
-            if (!connectorSpaceAdPersonDetails.getMemberOf().contains(groupDn)) {
+            // memberOf 可能為 null（未加入任何群組），DN 大小寫也可能與 AD 回傳不同
+            if (!StringUtils.containsIgnoreCase(connectorSpaceAdPersonDetails.getMemberOf(), groupDn)) {
                 // person 預設都會加同ou的萬用群組，北國會額外多加同ou的全域群組
                 addOrganizationPersonGroupMember(connectorSpaceAdPersonDetails.getCn(),
                         connectorSpaceAdPersonDetails.getDn());

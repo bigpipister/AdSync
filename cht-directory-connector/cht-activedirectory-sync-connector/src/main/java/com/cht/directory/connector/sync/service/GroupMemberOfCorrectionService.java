@@ -57,7 +57,7 @@ public class GroupMemberOfCorrectionService {
 
                 // 萬用群組新增至上層 OU 萬用群組成員
                 if (StringUtils.isNotBlank(parentGroupDn) &&
-                        !connectorSpaceAdGroupDetails.getMemberOf().contains(parentGroupDn)) {
+                        !StringUtils.containsIgnoreCase(connectorSpaceAdGroupDetails.getMemberOf(), parentGroupDn)) {
 
                     log.info("Add OrganizationGroup : {} to a member of Group : {} ", groupDn, parentGroupDn);
                     // 將萬用群組加入上層萬用群組member
@@ -70,7 +70,7 @@ public class GroupMemberOfCorrectionService {
                                     ADGroupType.GLOBAL_SECURITY_GROUP);
 
                 if (StringUtils.isNotBlank(parentGlobalGroupDn) &&
-                        !connectorSpaceAdGroupDetails.getMemberOf().contains(parentGlobalGroupDn)) {
+                        !StringUtils.containsIgnoreCase(connectorSpaceAdGroupDetails.getMemberOf(), parentGlobalGroupDn)) {
 
                     log.info("Add OrganizationGroup : {} to a member of Group : {} ", groupDn, parentGlobalGroupDn);
                     // 將全域群組加入上層全域群組member
@@ -83,7 +83,7 @@ public class GroupMemberOfCorrectionService {
                         + groupCn.substring(0, groupCn.length() - 3) + "-DL," + orgDn;
 
                 if (StringUtils.isNotBlank(domainLocalGroupDn) &&
-                        !connectorSpaceAdGroupDetails.getMemberOf().contains(domainLocalGroupDn)) {
+                        !StringUtils.containsIgnoreCase(connectorSpaceAdGroupDetails.getMemberOf(), domainLocalGroupDn)) {
                     log.info("Add OrganizationGroup : {} to a member of Group : {} ", groupDn, domainLocalGroupDn);
                     // 將全域群組加入上層全域群組member
                     LDAPResult gmAddresult = adDirectoryService
