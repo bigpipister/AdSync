@@ -1,5 +1,6 @@
 package com.cht.directory.repository;
 
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -18,4 +19,5 @@ public interface ConnectorSpaceAdOrganizationalUnitDetailsRepository extends
     Optional<ConnectorSpaceAdOrganizationalUnitDetails> findByDnAndPlaceholder(String dn,
             String placeholder);
 
+    List<ConnectorSpaceAdOrganizationalUnitDetails> findAllByPlaceholder(String placeholder);
 }

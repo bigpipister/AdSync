@@ -95,6 +95,17 @@ public class ActivedirectorySyncApp implements CommandLineRunner {
 
                 log.error("{}", ExceptionUtils.getStackTrace(ex));
             }
+        // ad mirror
+        } else if (jobName.equalsIgnoreCase("ADWS206X")) {
+            ActiveDirectoryMirrorService activeDirectoryMirrorService = context.getBean(ActiveDirectoryMirrorService.class);
+
+            try {
+
+                activeDirectoryMirrorService.executeMirror();
+            } catch (Exception ex) {
+
+                log.error("{}", ExceptionUtils.getStackTrace(ex));
+            }
         // correction person memberof
         } else if (jobName.equalsIgnoreCase("ADWS901X")) {
             PersonMemberOfCorrectionService personMemberOfCorrectionService = context.getBean(PersonMemberOfCorrectionService.class);

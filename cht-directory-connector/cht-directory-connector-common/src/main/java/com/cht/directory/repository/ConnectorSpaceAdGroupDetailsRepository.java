@@ -20,6 +20,8 @@ public interface ConnectorSpaceAdGroupDetailsRepository
 
     Optional<ConnectorSpaceAdGroupDetails> findByDnAndPlaceholder(String dn, String placeholder);
 
+    List<ConnectorSpaceAdGroupDetails> findAllByPlaceholder(String placeholder);
+
     // 在內、外網搜尋 group 資料庫不在現有 ad group cn 清單的查詢 JPQL
     List<ConnectorSpaceAdGroupDetails> findAllByCnNotInAndPlaceholderAndObjectguidNot(
             List<String> cnList, String placeHolder, String objectguid);

@@ -957,6 +957,49 @@ public class ActiveDirectoryService extends BaseDirectoryService {
     }
 
     /**
+     * 刪除群組 (ADWS206X 鏡像 AD 使用)
+     */
+    public LDAPResult removeGroup(String groupDn) throws Exception {
+
+        SearchResultEntry entry = getEntry(groupDn);
+
+        if (null == entry) {
+
+            log.error("  Group : {} is not existed.", groupDn);
+            return entryNotExistedResult;
+        }
+
+        DeleteObject deleteObject = new DeleteObject();
+
+        deleteObject.setAuditLogsCategoryType(AuditLogsCategoryType.GroupManagement_DeleteGroup);
+        deleteObject.setDn(groupDn);
+
+        return delete(deleteObject);
+    }
+
+    /**
+     * 刪除 OU (ADWS206X 鏡像 AD 使用)，OU 底下仍有物件時 AD 會拒絕 (notAllowedOnNonLeaf)
+     */
+    public LDAPResult removeOrganizationUnit(String orgDn) throws Exception {
+
+        SearchResultEntry entry = getEntry(orgDn);
+
+        if (null == entry) {
+
+            log.error("  OrganizationUnit : {} is not existed.", orgDn);
+            return entryNotExistedResult;
+        }
+
+        DeleteObject deleteObject = new DeleteObject();
+
+        deleteObject.setAuditLogsCategoryType(
+                AuditLogsCategoryType.OrganizationalUnitManagement_DeleteOrganizationalUnit);
+        deleteObject.setDn(orgDn);
+
+        return delete(deleteObject);
+    }
+
+    /**
      *
      * @param dn
      * @return

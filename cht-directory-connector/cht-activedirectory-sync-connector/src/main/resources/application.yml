@@ -86,6 +86,37 @@ activedirectory:
         password:
         pool-size: 2
         connect-timeout-ms: 5000
+    # ADWS206X 鏡像 AD：將目前 placeholder 的 details (主 AD 狀態，含 interceptor 寫回的密碼)
+    # 的 OU、群組、帳號、群組成員、密碼同步到另一台鏡像 AD (ex: 給 ADFS 驗證，避免鎖到主 AD 帳號)
+    # 連線只在執行 ADWS206X 時才建立，其他 job 不受影響
+    # 同步範圍：-basedn，未指定則為 activedirectory.service.mofdn
+    # 鏡像 AD 的 MOF 根 OU 需事先建立
+    mirror:
+      enabled: false
+      # 鏡像 AD 的 domain dn (必填，ex: "DC=adfs,DC=fia,DC=gov,DC=tw")
+      # 與主 AD 不同時，DN 後綴由 activedirectory.service.domaindn 轉為此值
+      domaindn:
+      # 鏡像 AD 的 MOF 範圍，留空則由 activedirectory.service.mofdn 轉換 domain 得到
+      mofdn:
+      # 鏡像 AD 帳號的 UPN 後綴 (必填，ex: "@adfs.fia.gov.tw")
+      # 與主 AD 不同時，UPN 後綴由 activedirectory.service.upndomain 轉為此值
+      upndomain:
+      # 密碼比對緩衝 (分鐘)：來源 pwdlastset > 鏡像 AD pwdLastSet - 緩衝 即覆寫密碼
+      pwd-buffer-minutes: 0
+      # 刪除鏡像 AD 上 (同步範圍內) 來源已不存在的帳號、群組、OU
+      remove:
+        enabled: false
+        # 各類物件待刪除數量達此上限時，該類整批不刪
+        maxlimit: 10
+      ldap:
+        # 可設定多台，以逗號分隔，排前面的優先
+        host:
+        port: 636
+        secure: true
+        username:
+        password:
+        pool-size: 2
+        connect-timeout-ms: 5000
 
 exServer_ip: "127.0.0.1:3888"
 

@@ -4,7 +4,6 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 import lombok.Data;
-import lombok.ToString;
 
 /**
  * ADWS205X 帳號匯整設定 (activedirectory.service.transfer)
@@ -35,26 +34,6 @@ public class TransferProperties {
     // 密碼比對緩衝 (分鐘)
     private int pwdBufferMinutes = 0;
 
-    private Ldap ldap = new Ldap();
-
-    @Data
-    public static class Ldap {
-
-        // 可設定多台，以逗號分隔，排前面的優先
-        private String host;
-
-        private int port = 636;
-
-        private boolean secure = true;
-
-        private String username;
-
-        @ToString.Exclude
-        private String password;
-
-        private int poolSize = 2;
-
-        // 連線逾時 (毫秒)，逾時即換下一台
-        private int connectTimeoutMs = 5000;
-    }
+    // 匯整 AD 連線
+    private TargetLdapProperties ldap = new TargetLdapProperties();
 }

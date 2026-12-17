@@ -2,45 +2,35 @@ package com.cht.directory.connector.sync.service;
 
 import java.sql.Timestamp;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import javax.net.SocketFactory;
-
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.stereotype.Component;
 
-import com.cht.directory.connector.security.FakeX509TrustManager;
 import com.cht.directory.connector.security.KmsClientService;
 import com.cht.directory.connector.security.utils.DataUtils;
 import com.cht.directory.connector.service.ActiveDirectoryService;
 import com.cht.directory.connector.service.EventLogsService;
 import com.cht.directory.connector.service.StatusLogsService;
-import com.cht.directory.connector.service.utils.DateTimeUtils;
 import com.cht.directory.connector.sync.config.ServiceParameters;
 import com.cht.directory.connector.sync.config.TransferProperties;
+import com.cht.directory.connector.sync.support.TargetDirectorySupport;
 import com.cht.directory.domain.ConnectorSpaceAdPersonDetails;
 import com.cht.directory.repository.ConnectorSpaceAdPersonDetailsRepository;
 import com.cht.directory.repository.ConnectorSpaceAdPersonExternalDetailsRepository;
 import com.unboundid.ldap.sdk.DN;
-import com.unboundid.ldap.sdk.FailoverServerSet;
-import com.unboundid.ldap.sdk.LDAPConnection;
-import com.unboundid.ldap.sdk.LDAPConnectionOptions;
 import com.unboundid.ldap.sdk.LDAPConnectionPool;
 import com.unboundid.ldap.sdk.LDAPResult;
 import com.unboundid.ldap.sdk.RDN;
 import com.unboundid.ldap.sdk.ResultCode;
 import com.unboundid.ldap.sdk.SearchResult;
 import com.unboundid.ldap.sdk.SearchResultEntry;
-import com.unboundid.ldap.sdk.SimpleBindRequest;
-import com.unboundid.util.ssl.SSLUtil;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -72,15 +62,6 @@ public class ActiveDirectoryTransferService {
     // 排除清單 (excludepersonfile)，不處理
     private static final String OBJECTGUID_EXCLUDED = "-2";
 
-    // userAccountControl ACCOUNTDISABLE bit
-    private static final int UAC_ACCOUNTDISABLE = 0x2;
-
-    private static final String[] TARGET_PERSON_ATTRIBUTES = new String[] { "cn", "pwdLastSet",
-            "employeeID", "sn", "ou", "extensionAttribute1", "extensionAttribute2", "accountExpires",
-            "userPrincipalName", "sAMAccountName", "title", "department", "extensionAttribute10",
-            "extensionAttribute11", "extensionAttribute12", "extensionAttribute13", "extensionAttribute14",
-            "extensionAttribute15", "displayName", "userAccountControl", "userParameters", "pager" };
-
     @Autowired
     private ServiceParameters serviceParameters;
 
@@ -103,7 +84,7 @@ public class ActiveDirectoryTransferService {
     private EventLogsService eventLogsService;
 
     @Autowired
-    private AutowireCapableBeanFactory beanFactory;
+    private TargetDirectorySupport targetDirectorySupport;
 
     private String health = "Y";
 
@@ -141,7 +122,8 @@ public class ActiveDirectoryTransferService {
             }
 
             // 只在此 job 執行時建立匯整 AD 連線
-            targetConnectionPool = createTargetConnectionPool();
+            targetConnectionPool = targetDirectorySupport.createConnectionPool(transferProperties.getLdap(),
+                    "activedirectory.service.transfer");
             ActiveDirectoryService targetAdService = createTargetActiveDirectoryService(targetConnectionPool);
 
             syncOrganizationPerson(targetAdService);
@@ -170,7 +152,7 @@ public class ActiveDirectoryTransferService {
         log.info("Begin find all person under {} from target ActiveDirectory ...", targetdn);
 
         SearchResult searchResult = targetAdService.searchOrganizationPerson(targetdn, null,
-                TARGET_PERSON_ATTRIBUTES);
+                TargetDirectorySupport.PERSON_ATTRIBUTES);
 
         Map<String, SearchResultEntry> targetMap = new HashMap<>();
         for (SearchResultEntry entry : searchResult.getSearchEntries()) {
@@ -216,14 +198,16 @@ public class ActiveDirectoryTransferService {
             }
 
             try {
-                List<String> diffAttrs = diffAttributes(source, target, upndomain);
+                List<String> diffAttrs = targetDirectorySupport.diffPersonAttributes(source, target,
+                        source.getCn() + upndomain);
                 if (!diffAttrs.isEmpty()) {
 
                     log.info("Person <{}> attributes changed : {}", target.getDN(), diffAttrs);
                     modifyList.add(new Matched(source, target));
                 }
 
-                if (isPasswordChanged(source, target))
+                if (targetDirectorySupport.isPasswordChanged(source, target,
+                        transferProperties.getPwdBufferMinutes()))
                     pwdList.add(new Matched(source, target));
             } catch (Exception ex) {
 
@@ -295,103 +279,6 @@ public class ActiveDirectoryTransferService {
         }
 
         return true;
-    }
-
-    /**
-     * 白名單屬性逐欄比對，回傳有差異的屬性名稱。
-     * 比對規則需與 ActiveDirectoryService.modifyOrganizationPerson 的寫入規則一致，否則會每次都判定為不同。
-     */
-    private List<String> diffAttributes(ConnectorSpaceAdPersonDetails source, SearchResultEntry target,
-            String upndomain) {
-
-        List<String> diffAttrs = new ArrayList<>();
-
-        compare(diffAttrs, target, "employeeID", source.getEmployeeid(), false);
-
-        // sn 為系統保護屬性，modify 不會寫入空值
-        if (StringUtils.isNotEmpty(source.getSn()))
-            compare(diffAttrs, target, "sn", source.getSn(), false);
-
-        compare(diffAttrs, target, "ou", source.getOu(), false);
-        compare(diffAttrs, target, "extensionAttribute1", source.getExtensionattribute1(), false);
-        compare(diffAttrs, target, "extensionAttribute2", source.getExtensionattribute2(), false);
-
-        // modify 不會清除 accountExpires，來源為空時不比對
-        if (null != source.getAccountexpires()) {
-
-            String actual = target.getAttributeValue("accountExpires");
-            String expected = DateTimeUtils.timestamptoMsAD(source.getAccountexpires());
-            if (!StringUtils.equals(StringUtils.trimToNull(actual), expected))
-                diffAttrs.add("accountExpires");
-        }
-
-        compare(diffAttrs, target, "userPrincipalName", source.getCn() + upndomain, true);
-
-        // modify 只在 sn 有值時才寫入 sAMAccountName
-        if (StringUtils.isNotEmpty(source.getSn()))
-            compare(diffAttrs, target, "sAMAccountName", source.getSamaccountname(), true);
-
-        compare(diffAttrs, target, "title", source.getTitle(), false);
-        compare(diffAttrs, target, "department", source.getDepartment(), false);
-        compare(diffAttrs, target, "extensionAttribute10", source.getExtensionattribute10(), false);
-        compare(diffAttrs, target, "extensionAttribute11", source.getExtensionattribute11(), false);
-        compare(diffAttrs, target, "extensionAttribute12", source.getExtensionattribute12(), false);
-        compare(diffAttrs, target, "extensionAttribute13", source.getExtensionattribute13(), false);
-        compare(diffAttrs, target, "extensionAttribute14", source.getExtensionattribute14(), false);
-        compare(diffAttrs, target, "extensionAttribute15", source.getExtensionattribute15(), false);
-        compare(diffAttrs, target, "displayName", source.getDisplayname(), false);
-
-        // userAccountControl 只比對啟用/停用
-        String actualUac = target.getAttributeValue("userAccountControl");
-        boolean actualDisabled = StringUtils.isNumeric(actualUac)
-                && (Integer.parseInt(actualUac) & UAC_ACCOUNTDISABLE) != 0;
-        boolean expectedDisabled = (source.getUseraccountcontrol() & UAC_ACCOUNTDISABLE) != 0;
-        if (actualDisabled != expectedDisabled)
-            diffAttrs.add("userAccountControl");
-
-        compare(diffAttrs, target, "userParameters", source.getUserparameters(), false);
-        compare(diffAttrs, target, "pager", source.getPager(), false);
-
-        return diffAttrs;
-    }
-
-    private void compare(List<String> diffAttrs, SearchResultEntry target, String attribute, String expected,
-            boolean ignoreCase) {
-
-        // 空字串與屬性不存在視為相同
-        String expectedValue = StringUtils.trimToNull(expected);
-        String actualValue = StringUtils.trimToNull(target.getAttributeValue(attribute));
-
-        boolean equal = ignoreCase ? StringUtils.equalsIgnoreCase(expectedValue, actualValue)
-                : StringUtils.equals(expectedValue, actualValue);
-
-        if (!equal)
-            diffAttrs.add(attribute);
-    }
-
-    private boolean isPasswordChanged(ConnectorSpaceAdPersonDetails source, SearchResultEntry target) {
-
-        if (StringUtils.isBlank(source.getUnicodepwd()) || null == source.getPwdlastset())
-            return false;
-
-        // 匯整 AD 沒有密碼變更時間 (或為 0：下次登入須變更密碼) 一律覆寫
-        Timestamp targetPwdlastset = getTargetPwdlastset(target);
-        if (null == targetPwdlastset)
-            return true;
-
-        long bufferMillis = transferProperties.getPwdBufferMinutes() * 60_000L;
-
-        return source.getPwdlastset().getTime() > targetPwdlastset.getTime() - bufferMillis;
-    }
-
-    private Timestamp getTargetPwdlastset(SearchResultEntry target) {
-
-        String pwdLastSet = target.getAttributeValue("pwdLastSet");
-
-        if (StringUtils.isBlank(pwdLastSet) || StringUtils.equals(pwdLastSet, "0"))
-            return null;
-
-        return DateTimeUtils.msADtoTimestamp(pwdLastSet);
     }
 
     private void addPersons(ActiveDirectoryService targetAdService, List<ConnectorSpaceAdPersonDetails> addList,
@@ -468,7 +355,7 @@ public class ActiveDirectoryTransferService {
 
             ConnectorSpaceAdPersonDetails source = matched.source();
             String dn = matched.target().getDN();
-            Timestamp targetPwdlastset = getTargetPwdlastset(matched.target());
+            Timestamp targetPwdlastset = targetDirectorySupport.getPwdLastSet(matched.target());
 
             try {
                 log.info("(Dryrun : {}) Change password <{}> source pwdlastset ({}), target pwdlastset ({})",
@@ -572,66 +459,13 @@ public class ActiveDirectoryTransferService {
         }
     }
 
-    /**
-     * 建立匯整 AD 連線 (不註冊為 Spring bean，避免其他 job 啟動時連線)
-     */
-    private LDAPConnectionPool createTargetConnectionPool() throws Exception {
-
-        TransferProperties.Ldap ldap = transferProperties.getLdap();
-
-        if (StringUtils.isBlank(ldap.getHost()) || StringUtils.isBlank(ldap.getUsername()))
-            throw new IllegalStateException(
-                    "activedirectory.service.transfer.ldap.host / username is not configured");
-
-        String[] hosts = Arrays.stream(ldap.getHost().split(","))
-                .map(String::trim)
-                .filter(StringUtils::isNotBlank)
-                .toArray(String[]::new);
-        int[] ports = new int[hosts.length];
-        Arrays.fill(ports, ldap.getPort());
-
-        LDAPConnectionOptions connectionOptions = new LDAPConnectionOptions();
-        connectionOptions.setConnectTimeoutMillis(ldap.getConnectTimeoutMs());
-
-        SocketFactory socketFactory = null;
-
-        if (ldap.isSecure()) {
-
-            SSLUtil sslUtil = new SSLUtil(new FakeX509TrustManager());
-            socketFactory = sslUtil.createSSLSocketFactory();
-        }
-
-        // 不使用 RoundRobin，避免同一輪作業分散到不同 DC 而受 AD 複寫延遲影響
-        FailoverServerSet serverSet = new FailoverServerSet(hosts, ports, socketFactory, connectionOptions);
-        SimpleBindRequest bindRequest = new SimpleBindRequest(ldap.getUsername(), ldap.getPassword());
-
-        LDAPConnectionPool connectionPool = new LDAPConnectionPool(serverSet, bindRequest, 1,
-                Math.max(1, ldap.getPoolSize()));
-
-        connectionPool.setRetryFailedOperationsDueToInvalidConnections(true);
-
-        LDAPConnection connection = connectionPool.getConnection();
-        log.info("Target LDAP hosts : {}, connected to : {}:{}", Arrays.toString(hosts),
-                connection.getConnectedAddress(), connection.getConnectedPort());
-        connectionPool.releaseConnection(connection);
-
-        return connectionPool;
-    }
-
     private ActiveDirectoryService createTargetActiveDirectoryService(LDAPConnectionPool connectionPool) {
 
         // 匯整 AD 不一定有 OU=MOF，mofdn 未設定時以整個匯整 AD domain 為 UPN 重複檢查範圍
         String domaindn = transferProperties.getDomaindn().trim();
         String mofdn = StringUtils.defaultIfBlank(transferProperties.getMofdn(), domaindn).trim();
 
-        ActiveDirectoryService service = new ActiveDirectoryService(connectionPool, domaindn, mofdn);
-
-        // 注入各台 AD 共用的 schema 設定 (objectclass / objectcategory) 與 auditLogsService
-        beanFactory.autowireBean(service);
-
-        log.info("Target ActiveDirectory domaindn : {}, mofdn : {}", domaindn, mofdn);
-
-        return service;
+        return targetDirectorySupport.createActiveDirectoryService(connectionPool, domaindn, mofdn);
     }
 
     private String getSource() {
