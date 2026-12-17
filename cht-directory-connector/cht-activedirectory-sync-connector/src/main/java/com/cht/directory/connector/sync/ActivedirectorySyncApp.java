@@ -95,17 +95,6 @@ public class ActivedirectorySyncApp implements CommandLineRunner {
 
                 log.error("{}", ExceptionUtils.getStackTrace(ex));
             }
-        // edir transfer
-        } else if (jobName.equalsIgnoreCase("ADWS206X")) {
-            EdirectoryTransferService edirectoryTransferService = context.getBean(EdirectoryTransferService.class);
-
-            try {
-
-                edirectoryTransferService.doScanDirectory();
-            } catch (Exception ex) {
-
-                log.error("{}", ExceptionUtils.getStackTrace(ex));
-            }
         // correction person memberof
         } else if (jobName.equalsIgnoreCase("ADWS901X")) {
             PersonMemberOfCorrectionService personMemberOfCorrectionService = context.getBean(PersonMemberOfCorrectionService.class);

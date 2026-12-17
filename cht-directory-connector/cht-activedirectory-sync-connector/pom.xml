@@ -40,32 +40,6 @@
             <artifactId>postgresql</artifactId>
         </dependency>
 
-        <!-- NMAS jars (not available from a maven repo) -->
-        <dependency>
-            <groupId>com.novell.security.nmas</groupId>
-            <artifactId>ChallengeResponseLCM</artifactId>
-            <version>2013.04.18</version>
-        </dependency>
-
-        <dependency>
-            <groupId>com.novell.security.nmas</groupId>
-            <artifactId>nmasclient</artifactId>
-            <version>2013.04.26</version>
-        </dependency>
-
-        <dependency>
-            <groupId>com.novell.security.nmas</groupId>
-            <artifactId>NMASToolkit</artifactId>
-            <version>2013.04.26</version>
-        </dependency>
-
-        <dependency>
-            <groupId>com.novell.security.nmas</groupId>
-            <artifactId>ldap</artifactId>
-            <version>2013.04.26</version>
-        </dependency>
-        <!-- / Novell jars (not available from a maven repo) -->
-
     </dependencies>
 
     <build>
@@ -122,13 +96,5 @@
             </build>
         </profile>
     </profiles>
-
-    <repositories>
-        <repository>
-            <id>project.local</id>
-            <name>project</name>
-            <url>file:///${project.basedir}/local-maven-repo</url>
-        </repository>
-    </repositories>
 
 </project>

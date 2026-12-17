@@ -32,10 +32,6 @@ public class ServiceParameters {
     // @Value("${activedirectory.service.mofdn}")
     private String basedn;
 
-    @Parameter(names = {
-            "-edirbasedn" }, description = "base dn for search root of edirectory", required = false)
-    private String edirbasedn;
-
     @Parameter(names = { "-dryrun" }, description = "perform dry run", required = false, arity = 1)
     private boolean dryrun = false;
 
@@ -44,7 +40,7 @@ public class ServiceParameters {
 
     // scan job
     @Parameter(names = {
-            "-modifytimestamp" }, description = "scan edirectory entries after modify timestamp (yyyyMMdd)", required = false)
+            "-modifytimestamp" }, description = "scan ad entries after modify timestamp (yyyyMMdd)", required = false)
     private String modifytimestamp;
 
     @Parameter(names = {

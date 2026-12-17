@@ -21,14 +21,6 @@ spring:
     active: dev
   ldap:
     pool-size: 5
-  ldap2:
-    pool-size: 5
-    host: 10.7.145.101
-    password: "P@ssw0rd"
-    port: 636
-    secure: true
-    username: cn=admin,o=system
-    enabled: false
   liquibase:
     enabled: false
   datasource:

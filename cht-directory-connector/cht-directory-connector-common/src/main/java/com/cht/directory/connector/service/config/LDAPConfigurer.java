@@ -4,7 +4,6 @@ import java.security.GeneralSecurityException;
 import java.util.Arrays;
 
 import javax.net.SocketFactory;
-import javax.net.ssl.SSLSocketFactory;
 
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,9 +29,6 @@ public class LDAPConfigurer {
 
     @Autowired
     private LDAPProperties ldapProperties;
-
-    @Autowired
-    private LDAP2Properties ldap2Properties;
 
     @Primary
     @ConditionalOnProperty(prefix = "spring", name = "ldap.host")
@@ -73,32 +69,6 @@ public class LDAPConfigurer {
         log.info("LDAP hosts : {}, connected to : {}:{}", Arrays.toString(hosts),
                 connection.getConnectedAddress(), connection.getConnectedPort());
         connectionPool.releaseConnection(connection);
-
-        return connectionPool;
-    }
-
-    @ConditionalOnProperty(prefix = "spring.ldap2", value = "enabled",
-                            havingValue = "true", matchIfMissing = false)
-    @Bean(name = "ldap2")
-    public LDAPConnectionPool connectionPool2() throws LDAPException, GeneralSecurityException {
-
-        LDAPConnection connection = null;
-
-        if (ldap2Properties.secure) {
-
-            SSLUtil sslUtil = new SSLUtil(new FakeX509TrustManager());
-            SSLSocketFactory socketFactory = sslUtil.createSSLSocketFactory();
-            connection = new LDAPConnection(socketFactory, ldap2Properties.host,
-                    ldap2Properties.port);
-        } else
-            connection = new LDAPConnection(ldap2Properties.host, ldap2Properties.port);
-
-        connection.bind(ldap2Properties.username, ldap2Properties.password);
-
-        LDAPConnectionPool connectionPool = new LDAPConnectionPool(connection,
-                ldap2Properties.poolSize);
-
-        connectionPool.setRetryFailedOperationsDueToInvalidConnections(true);
 
         return connectionPool;
     }
