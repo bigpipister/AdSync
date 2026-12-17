@@ -30,12 +30,13 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class ActiveDirectoryService extends BaseDirectoryService {
 
-    @Value("${activedirectory.service.domaindn}")
-    private String domaindn;
+    // 此連線所在 AD 的 domain dn (新增物件時 objectCategory 的後綴)
+    private final String domaindn;
 
-    @Value("${activedirectory.service.mofdn:}")
-    private String mofdn;
+    // 此連線所在 AD 的 MOF 範圍 (新增帳號前 UPN 重複檢查的搜尋範圍、上層群組搜尋的終點)
+    private final String mofdn;
 
+    // 以下為 AD schema 標準值，各台 AD 共用
     @Value("${activedirectory.service.organization.objectclass:}")
     private String ouObjectClass;
 
@@ -54,25 +55,15 @@ public class ActiveDirectoryService extends BaseDirectoryService {
     @Value("${activedirectory.service.person.objectcategory:}")
     private String personObjectCategory;
 
-    @Autowired
-    public ActiveDirectoryService(LDAPConnectionPool connectionPool) {
+    /**
+     * @param connectionPool 連到哪一台 AD
+     * @param domaindn       該台 AD 的 domain dn
+     * @param mofdn          該台 AD 的 MOF 範圍
+     */
+    public ActiveDirectoryService(LDAPConnectionPool connectionPool, String domaindn, String mofdn) {
 
         super(connectionPool);
-    }
-
-    /**
-     * 供連線到其他 AD (例如 ADWS205X 匯整 AD) 時覆寫 domain dn
-     */
-    public void setDomaindn(String domaindn) {
-
         this.domaindn = domaindn;
-    }
-
-    /**
-     * 供連線到其他 AD (例如 ADWS205X 匯整 AD) 時覆寫 mofdn，新增帳號前的 UPN 重複檢查以此為搜尋範圍
-     */
-    public void setMofdn(String mofdn) {
-
         this.mofdn = mofdn;
     }
 

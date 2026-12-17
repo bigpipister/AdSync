@@ -1,7 +1,7 @@
 package com.cht.directory.connector.sync.config;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -12,11 +12,15 @@ import com.unboundid.ldap.sdk.LDAPConnectionPool;
 @Configuration
 public class DirectorySyncConfig {
 
-    @Autowired
+    /**
+     * 主 AD：連線用 spring.ldap，domain 結構用 activedirectory.service
+     */
     @Bean
-    public ActiveDirectoryService adDirectoryService(@Qualifier("ldap1")LDAPConnectionPool ldapConnectionPool) {
+    public ActiveDirectoryService adDirectoryService(@Qualifier("ldap1") LDAPConnectionPool ldapConnectionPool,
+            @Value("${activedirectory.service.domaindn}") String domaindn,
+            @Value("${activedirectory.service.mofdn:}") String mofdn) {
 
-        return new ActiveDirectoryService(ldapConnectionPool);
+        return new ActiveDirectoryService(ldapConnectionPool, domaindn, mofdn);
     }
 
     @ConditionalOnProperty(prefix = "exchangeService", value = "enabled", havingValue = "true", matchIfMissing = false)

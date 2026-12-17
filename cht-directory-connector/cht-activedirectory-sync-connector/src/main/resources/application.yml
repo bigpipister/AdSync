@@ -62,14 +62,18 @@ activedirectory:
     excludepersonfile: "/var/jenkins_home/activedirectory_sync/excludepersonfile"
     # ADWS205X 帳號匯整：將來源 DB 的帳號同步到另一台匯整 AD
     # 連線只在執行 ADWS205X 時才建立，其他 job 不受影響
+    # 匯整 AD 的連線 (ldap) 與 domain 結構 (domaindn / mofdn / upndomain) 都在此區塊設定，不沿用主 AD 的值
     transfer:
       enabled: false
       # 來源資料表：details (connector_space_ad_person_details) / external_details (connector_space_ad_person_external_details)
       # 留空則依 placeholder 決定：inner -> details, external -> external_details
       source:
-      # 匯整 AD 的 domain 與 UPN 後綴
-      domaindn: "DC=fia,DC=gov,DC=tw"
-      upndomain: "@fia.gov.tw"
+      # 匯整 AD 的 domain dn (必填，ex: "DC=fia,DC=gov,DC=tw")
+      domaindn:
+      # 匯整 AD 的 MOF 範圍：新增帳號前 UPN 重複檢查的搜尋範圍，留空則為整個匯整 AD domain
+      mofdn:
+      # 匯整 AD 帳號的 UPN 後綴 (必填，ex: "@fia.gov.tw")
+      upndomain:
       # 帳號放置位置沿用 activedirectory.service.targetdn，可用 -targetdn 覆蓋 (帳號 DN = CN=<cn>,<targetdn>)
       # 密碼比對緩衝 (分鐘)：來源 pwdlastset > 匯整 AD pwdLastSet - 緩衝 即覆寫密碼
       pwd-buffer-minutes: 0

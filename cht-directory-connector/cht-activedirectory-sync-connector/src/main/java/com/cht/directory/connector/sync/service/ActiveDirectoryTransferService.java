@@ -14,7 +14,6 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.stereotype.Component;
 
@@ -106,12 +105,6 @@ public class ActiveDirectoryTransferService {
     @Autowired
     private AutowireCapableBeanFactory beanFactory;
 
-    @Value("${activedirectory.service.domaindn}")
-    private String defaultDomaindn;
-
-    @Value("${activedirectory.service.upndomain}")
-    private String defaultUpndomain;
-
     private String health = "Y";
 
     private record Matched(ConnectorSpaceAdPersonDetails source, SearchResultEntry target) {
@@ -138,6 +131,13 @@ public class ActiveDirectoryTransferService {
             if (!transferProperties.isEnabled()) {
                 throw new IllegalStateException(
                         "activedirectory.service.transfer.enabled is not true, transfer is not executed");
+            }
+
+            // 匯整 AD 的 domain 結構需明確設定，不沿用主 AD 的值
+            if (StringUtils.isBlank(transferProperties.getDomaindn())
+                    || StringUtils.isBlank(transferProperties.getUpndomain())) {
+                throw new IllegalStateException(
+                        "activedirectory.service.transfer.domaindn / upndomain is not configured");
             }
 
             // 只在此 job 執行時建立匯整 AD 連線
@@ -620,15 +620,16 @@ public class ActiveDirectoryTransferService {
 
     private ActiveDirectoryService createTargetActiveDirectoryService(LDAPConnectionPool connectionPool) {
 
-        ActiveDirectoryService service = new ActiveDirectoryService(connectionPool);
+        // 匯整 AD 不一定有 OU=MOF，mofdn 未設定時以整個匯整 AD domain 為 UPN 重複檢查範圍
+        String domaindn = transferProperties.getDomaindn().trim();
+        String mofdn = StringUtils.defaultIfBlank(transferProperties.getMofdn(), domaindn).trim();
 
-        // 注入 @Value 設定與 auditLogsService
+        ActiveDirectoryService service = new ActiveDirectoryService(connectionPool, domaindn, mofdn);
+
+        // 注入各台 AD 共用的 schema 設定 (objectclass / objectcategory) 與 auditLogsService
         beanFactory.autowireBean(service);
 
-        String domaindn = getTargetDomaindn();
-        service.setDomaindn(domaindn);
-        // 新增帳號前的 UPN 重複檢查範圍改為整個匯整 AD domain (匯整 AD 不一定有 OU=MOF)
-        service.setMofdn(domaindn);
+        log.info("Target ActiveDirectory domaindn : {}, mofdn : {}", domaindn, mofdn);
 
         return service;
     }
@@ -651,13 +652,8 @@ public class ActiveDirectoryTransferService {
         return serviceParameters.getTargetdn();
     }
 
-    private String getTargetDomaindn() {
-
-        return StringUtils.defaultIfBlank(transferProperties.getDomaindn(), defaultDomaindn);
-    }
-
     private String getTargetUpndomain() {
 
-        return StringUtils.defaultIfBlank(transferProperties.getUpndomain(), defaultUpndomain);
+        return transferProperties.getUpndomain().trim();
     }
 }
