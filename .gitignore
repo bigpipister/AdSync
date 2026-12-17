@@ -1,0 +1,12 @@
+# 容器 image、打包檔與建置產物（太大，不進 git）
+*.oci
+*.tar
+*.jar
+
+# 原本就要進 git 的 jar（第三方相依、正式版 intercept-service）
+!cht-directory-connector/lib/*.jar
+!cht-directory-connector/cht-activedirectory-sync-connector/local-maven-repo/**/*.jar
+!cht-directory-connector/cht-activedirectory-intercept-service/production/**/*.jar
+
+# Office 開檔時產生的暫存鎖定檔
+~$*
