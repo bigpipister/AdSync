@@ -66,6 +66,26 @@ services:
     networks:
       net-ex: { ipv4_address: 10.22.242.39 }
 
+  # ADWS205X 匯整 AD（空網域，不匯入 seed）：放在外網網段，jenkins 不需重建即可連線
+  # profile trans：一般 ./adsync.sh up 不會啟動，測 205 時 tools/test-trans.sh 才啟動
+  samba-trans:
+    <<: *common
+    image: adsync/samba-ad:test
+    profiles: [ trans ]
+    hostname: dc-trans
+    cap_add: [ SYS_ADMIN ]
+    environment:
+      <<: *tz
+      REALM: FIA.GOV.TW
+      NETBIOS: FIA
+      ADMIN_PASS: "1qaz@WSX3edc"
+      BIND_USER_DN: "CN=TRANSIDMAdmin,OU=AP,DC=fia,DC=gov,DC=tw"
+      BIND_USER_PASS: "1qaz@WSX3edc"
+    volumes:
+      - ./volumes/samba-trans:/var/lib/samba
+    networks:
+      net-ex: { ipv4_address: 10.22.242.40 }
+
   # ---------- DB ----------
   # image 預設 adsync/postgres:16（tools/build-pg-oci.sh 產生的單層版，即正式 postgres.oci）
   # 測試舊版：PG_IMAGE=adsync/postgres:16.12 docker compose up -d pg-in pg-ce pg-ex
