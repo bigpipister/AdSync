@@ -23,6 +23,7 @@ import com.cht.directory.connector.type.MOFType;
 import com.cht.directory.connector.type.PlaceHolder;
 import com.cht.directory.domain.ConnectorSpaceAdPersonDetails;
 import com.unboundid.ldap.sdk.LDAPResult;
+import com.unboundid.ldap.sdk.ResultCode;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -173,6 +174,18 @@ public class OrganizationPersonSyncService {
                             //
                             // log.error("{}", ExceptionUtils.getStackTrace(ex));
                             // }
+                        } else {
+
+                            // 新增失敗 (ex: 帳號衝突) 寫入 event_logs，健康狀態標 N
+                            String message = ResultCode.ENTRY_ALREADY_EXISTS.equals(result.getResultCode())
+                                    && StringUtils.isNotBlank(result.getDiagnosticMessage())
+                                            ? result.getDiagnosticMessage()
+                                            : "dn: " + connectorSpaceAdPersonExternalDetails.getDn()
+                                                    + "\nadd person failed : " + result;
+                            log.error(message);
+                            eventLogsService.record("sync", serviceParameters.getBasedn(), message,
+                                    DataUtils.hash(message));
+                            health = "N";
                         }
                     }
                 } catch (Exception ex) {

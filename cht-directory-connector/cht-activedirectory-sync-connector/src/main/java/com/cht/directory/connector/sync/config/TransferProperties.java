@@ -25,7 +25,7 @@ public class TransferProperties {
     // 匯整 AD 的 domain dn (必填)
     private String domaindn;
 
-    // 匯整 AD 的 MOF 範圍：新增帳號前 UPN 重複檢查的搜尋範圍，留空則為整個匯整 AD domain (domaindn)
+    // 匯整 AD 的帳號範圍 (必填)：讀取比對、新增位置 (CN=<cn>,<mofdn>)、刪除、UPN 重複檢查都在此範圍
     private String mofdn;
 
     // 匯整 AD 帳號的 UPN 後綴 (必填)

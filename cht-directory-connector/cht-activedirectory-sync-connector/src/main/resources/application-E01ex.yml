@@ -34,7 +34,6 @@ activedirectory:
     indomaindn: "DC=ntbk,DC=gov,DC=tw"
     inupndomain: "@ntbk.gov.tw"
     mofdn: "OU=MOF,DC=ntbk,DC=gov,DC=tw"
-    targetdn: "OU=AHBDE,DC=fia,DC=gov,DC=tw"
     removeuser:
       enabled: true
       maxlimit: 300

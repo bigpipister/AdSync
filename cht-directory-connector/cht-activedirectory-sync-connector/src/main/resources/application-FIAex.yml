@@ -34,7 +34,6 @@ activedirectory:
     indomaindn: "DC=fia,DC=gov,DC=tw"
     inupndomain: "@fia.gov.tw"
     mofdn: "OU=MOF,DC=fia,DC=gov,DC=tw"
-    targetdn: "OU=AHBDE,DC=fia,DC=gov,DC=tw"
     removeuser:
       enabled: true
       maxlimit: 300

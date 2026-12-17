@@ -70,11 +70,6 @@ public class ServiceParameters {
     @Value("${activedirectory.service.removeuser.maxlimit:10}")
     private int removeAduserMaxlimit;
 
-    // transfer job
-    @Parameter(names = { "-targetdn" }, description = "target dn of transfer to ad", required = false)
-    @Value("${activedirectory.service.targetdn}")
-    private String targetdn;
-
     public void parse(String[] args) throws Exception {
 
         JCommander jCommander = JCommander.newBuilder().addObject(this).build();

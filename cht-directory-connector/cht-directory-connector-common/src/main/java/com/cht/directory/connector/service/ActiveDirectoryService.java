@@ -33,7 +33,7 @@ public class ActiveDirectoryService extends BaseDirectoryService {
     // 此連線所在 AD 的 domain dn (新增物件時 objectCategory 的後綴)
     private final String domaindn;
 
-    // 此連線所在 AD 的 MOF 範圍 (新增帳號前 UPN 重複檢查的搜尋範圍、上層群組搜尋的終點)
+    // 此連線所在 AD 的 MOF 範圍 (上層群組搜尋的終點)
     private final String mofdn;
 
     // 以下為 AD schema 標準值，各台 AD 共用
@@ -483,15 +483,22 @@ public class ActiveDirectoryService extends BaseDirectoryService {
             String extensionAttribute15, String displayName, byte[] unicodePwd,
             int userAccountControl, String userParameters, String pager) throws Exception {
 
-        Filter filter = Filter.createEqualityFilter("userPrincipalName", userPrincipalname);
+        // AD 的 sAMAccountName (整個 domain) 與 UPN (整個 forest) 都必須唯一，
+        // 新增前在整個 domain 檢查，衝突時回傳衝突帳號位置，由呼叫端寫入 event_logs
+        Filter filter = Filter.createORFilter(
+                Filter.createEqualityFilter("userPrincipalName", userPrincipalname),
+                Filter.createEqualityFilter("sAMAccountName", sAMAccountName));
 
-        SearchResult searchResult = search(mofdn, SearchScope.SUB, filter, "cn");
+        SearchResult searchResult = search(domaindn, SearchScope.SUB, filter, "cn");
 
         if (searchResult.getEntryCount() > 0) {
 
-            log.warn("  OrganizationPerson : {} is already existed.",
-                    searchResult.getSearchEntries().get(0).getDN());
-            return entryExistedResult;
+            String existedDn = searchResult.getSearchEntries().get(0).getDN();
+            String message = "新增帳號衝突：員編 " + cn + " 已存在於 " + existedDn + "，無法新增 " + dn;
+
+            log.warn("  {}", message);
+            return new LDAPResult(0, ResultCode.ENTRY_ALREADY_EXISTS, message, existedDn, (String[]) null,
+                    (Control[]) null);
         }
 
         Map<String, String> attributes = new HashMap<>();

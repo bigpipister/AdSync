@@ -37,7 +37,7 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * ADWS205X 帳號匯整
  * <p>
- * 將來源資料表 (details / external_details) 的帳號同步到另一台匯整 AD 的 targetdn 底下 (不同步 group、ou)：
+ * 將來源資料表 (details / external_details) 的帳號同步到另一台匯整 AD 的 transfer.mofdn 底下 (不同步 group、ou)：
  * <ul>
  * <li>新增：來源有、匯整 AD 沒有</li>
  * <li>刪除：匯整 AD 有、來源 objectguid = -1</li>
@@ -116,9 +116,10 @@ public class ActiveDirectoryTransferService {
 
             // 匯整 AD 的 domain 結構需明確設定，不沿用主 AD 的值
             if (StringUtils.isBlank(transferProperties.getDomaindn())
+                    || StringUtils.isBlank(transferProperties.getMofdn())
                     || StringUtils.isBlank(transferProperties.getUpndomain())) {
                 throw new IllegalStateException(
-                        "activedirectory.service.transfer.domaindn / upndomain is not configured");
+                        "activedirectory.service.transfer.domaindn / mofdn / upndomain is not configured");
             }
 
             // 只在此 job 執行時建立匯整 AD 連線
@@ -145,13 +146,13 @@ public class ActiveDirectoryTransferService {
 
     public void syncOrganizationPerson(ActiveDirectoryService targetAdService) throws Exception {
 
-        String targetdn = getTargetdn();
+        String mofdn = getTargetMofdn();
         String upndomain = getTargetUpndomain();
 
-        // 1. 讀取匯整 AD targetdn 底下所有帳號 (key: cn 小寫)
-        log.info("Begin find all person under {} from target ActiveDirectory ...", targetdn);
+        // 1. 讀取匯整 AD mofdn 底下所有帳號 (key: cn 小寫)
+        log.info("Begin find all person under {} from target ActiveDirectory ...", mofdn);
 
-        SearchResult searchResult = targetAdService.searchOrganizationPerson(targetdn, null,
+        SearchResult searchResult = targetAdService.searchOrganizationPerson(mofdn, null,
                 TargetDirectorySupport.PERSON_ATTRIBUTES);
 
         Map<String, SearchResultEntry> targetMap = new HashMap<>();
@@ -219,7 +220,7 @@ public class ActiveDirectoryTransferService {
                 addList.size(), modifyList.size(), pwdList.size(), deleteList.size());
 
         // 4. 執行
-        addPersons(targetAdService, addList, targetdn, upndomain);
+        addPersons(targetAdService, addList, mofdn, upndomain);
         modifyPersons(targetAdService, modifyList, upndomain);
         changePasswords(targetAdService, pwdList);
         deletePersons(targetAdService, deleteList);
@@ -282,14 +283,14 @@ public class ActiveDirectoryTransferService {
     }
 
     private void addPersons(ActiveDirectoryService targetAdService, List<ConnectorSpaceAdPersonDetails> addList,
-            String targetdn, String upndomain) {
+            String mofdn, String upndomain) {
 
         for (ConnectorSpaceAdPersonDetails source : addList) {
 
             String dn = null;
 
             try {
-                dn = new DN(new RDN("CN", source.getCn()), new DN(targetdn)).toString();
+                dn = new DN(new RDN("CN", source.getCn()), new DN(mofdn)).toString();
 
                 log.info("(Dryrun : {}) Add person <{}>", serviceParameters.isDryrun(), dn);
 
@@ -427,7 +428,11 @@ public class ActiveDirectoryTransferService {
 
         if (null == result || !ResultCode.SUCCESS.equals(result.getResultCode())) {
 
-            String message = "dn: " + dn + "\n" + action + " failed : " + result;
+            // 新增帳號衝突時，訊息已含衝突帳號位置
+            String message = null != result && ResultCode.ENTRY_ALREADY_EXISTS.equals(result.getResultCode())
+                    && StringUtils.isNotBlank(result.getDiagnosticMessage())
+                            ? result.getDiagnosticMessage()
+                            : "dn: " + dn + "\n" + action + " failed : " + result;
             log.error(message);
             recordEvent(message);
         }
@@ -461,11 +466,9 @@ public class ActiveDirectoryTransferService {
 
     private ActiveDirectoryService createTargetActiveDirectoryService(LDAPConnectionPool connectionPool) {
 
-        // 匯整 AD 不一定有 OU=MOF，mofdn 未設定時以整個匯整 AD domain 為 UPN 重複檢查範圍
         String domaindn = transferProperties.getDomaindn().trim();
-        String mofdn = StringUtils.defaultIfBlank(transferProperties.getMofdn(), domaindn).trim();
 
-        return targetDirectorySupport.createActiveDirectoryService(connectionPool, domaindn, mofdn);
+        return targetDirectorySupport.createActiveDirectoryService(connectionPool, domaindn, getTargetMofdn());
     }
 
     private String getSource() {
@@ -479,11 +482,11 @@ public class ActiveDirectoryTransferService {
     }
 
     /**
-     * 帳號放置位置：activedirectory.service.targetdn，可用 -targetdn 覆蓋
+     * 匯整 AD 的帳號範圍：讀取比對、新增位置、刪除、UPN 重複檢查都在此範圍
      */
-    private String getTargetdn() {
+    private String getTargetMofdn() {
 
-        return serviceParameters.getTargetdn();
+        return transferProperties.getMofdn().trim();
     }
 
     private String getTargetUpndomain() {

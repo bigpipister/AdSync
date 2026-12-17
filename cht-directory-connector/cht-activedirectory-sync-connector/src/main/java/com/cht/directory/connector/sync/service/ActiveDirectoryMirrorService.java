@@ -985,7 +985,11 @@ public class ActiveDirectoryMirrorService {
 
         if (null == result || !ResultCode.SUCCESS.equals(result.getResultCode())) {
 
-            String message = "dn: " + dn + "\n" + action + " failed : " + result;
+            // 新增帳號衝突時，訊息已含衝突帳號位置
+            String message = null != result && ResultCode.ENTRY_ALREADY_EXISTS.equals(result.getResultCode())
+                    && StringUtils.isNotBlank(result.getDiagnosticMessage())
+                            ? result.getDiagnosticMessage()
+                            : "dn: " + dn + "\n" + action + " failed : " + result;
             log.error(message);
             recordEvent(message);
         }

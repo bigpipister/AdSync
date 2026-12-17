@@ -70,11 +70,11 @@ activedirectory:
       source:
       # 匯整 AD 的 domain dn (必填，ex: "DC=fia,DC=gov,DC=tw")
       domaindn:
-      # 匯整 AD 的 MOF 範圍：新增帳號前 UPN 重複檢查的搜尋範圍，留空則為整個匯整 AD domain
+      # 匯整 AD 的帳號範圍 (必填，ex: "OU=AHBDE,DC=fia,DC=gov,DC=tw")
+      # 讀取比對、新增位置 (CN=<cn>,<mofdn>)、刪除、UPN 重複檢查都在此範圍
       mofdn:
       # 匯整 AD 帳號的 UPN 後綴 (必填，ex: "@fia.gov.tw")
       upndomain:
-      # 帳號放置位置沿用 activedirectory.service.targetdn，可用 -targetdn 覆蓋 (帳號 DN = CN=<cn>,<targetdn>)
       # 密碼比對緩衝 (分鐘)：來源 pwdlastset > 匯整 AD pwdLastSet - 緩衝 即覆寫密碼
       pwd-buffer-minutes: 0
       ldap:

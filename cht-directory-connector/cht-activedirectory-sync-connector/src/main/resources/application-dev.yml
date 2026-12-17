@@ -43,7 +43,6 @@ activedirectory:
     domaindn: "DC=intbca,DC=gov,DC=tw"
     upndomain: "@intbca.gov.tw"
     mofdn: "OU=MOF,DC=intbca,DC=gov,DC=tw"
-    targetdn: "OU=AHBDE,DC=fia,DC=gov,DC=tw"
     removeuser:
       enabled: true
       maxlimit: 30

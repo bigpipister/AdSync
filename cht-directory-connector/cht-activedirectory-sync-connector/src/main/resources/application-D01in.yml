@@ -32,7 +32,6 @@ activedirectory:
     domaindn: "DC=ntbsa,DC=gov,DC=tw"
     upndomain: "@ntbsa.gov.tw"
     mofdn: "OU=MOF,DC=ntbsa,DC=gov,DC=tw"
-    targetdn: "OU=AHBDE,DC=fia,DC=gov,DC=tw"
     removeuser:
       enabled: true
       maxlimit: 300

@@ -32,7 +32,6 @@ activedirectory:
     domaindn: "DC=intbna,DC=gov,DC=tw"
     upndomain: "@intbna.gov.tw"
     mofdn: "OU=MOF,DC=intbna,DC=gov,DC=tw"
-    targetdn: "OU=AHBDE,DC=fia,DC=gov,DC=tw"
     removeuser:
       enabled: true
       maxlimit: 300
