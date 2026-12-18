@@ -825,12 +825,13 @@ public class ActiveDirectoryMirrorService {
     /**
      * 刪除鏡像 scope 內、整個來源 (同 placeholder) 都已不存在的物件。
      * 以整個來源判斷，避免跨區搬移時，先執行舊區時把尚未搬過去的物件刪掉。
+     * 開關與上限沿用 ADWS204X 的 activedirectory.service.removeuser (-removeaduser)，與主 AD 刪除原則一致。
      */
     private void removeObjects(ActiveDirectoryService mirrorAdService, Source source) throws Exception {
 
-        if (!mirrorProperties.getRemove().isEnabled()) {
+        if (!serviceParameters.isRemoveAduserEnabled()) {
 
-            log.info("{}.remove.enabled is false, bypass deleting", CONFIG_PREFIX);
+            log.info("activedirectory.service.removeuser.enabled is false, bypass deleting");
             return;
         }
 
@@ -877,7 +878,7 @@ public class ActiveDirectoryMirrorService {
         if (dns.isEmpty())
             return;
 
-        int maxlimit = mirrorProperties.getRemove().getMaxlimit();
+        int maxlimit = serviceParameters.getRemoveAduserMaxlimit();
 
         // 超過上限整批不刪，避免來源資料異常時誤刪
         if (dns.size() >= maxlimit) {

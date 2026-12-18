@@ -103,11 +103,8 @@ activedirectory:
       upndomain:
       # 密碼比對緩衝 (分鐘)：來源 pwdlastset > 鏡像 AD pwdLastSet - 緩衝 即覆寫密碼
       pwd-buffer-minutes: 0
-      # 刪除鏡像 AD 上 (同步範圍內) 來源已不存在的帳號、群組、OU
-      remove:
-        enabled: false
-        # 各類物件待刪除數量達此上限時，該類整批不刪
-        maxlimit: 10
+      # 刪除鏡像 AD 上 (同步範圍內) 來源已不存在的帳號、群組、OU：不另設開關，
+      # 與 ADWS204X 共用 activedirectory.service.removeuser.enabled / maxlimit (各類物件分開計算)
       ldap:
         # 可設定多台，以逗號分隔，排前面的優先
         host:

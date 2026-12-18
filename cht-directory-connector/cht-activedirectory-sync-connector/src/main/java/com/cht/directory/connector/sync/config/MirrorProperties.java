@@ -33,19 +33,9 @@ public class MirrorProperties {
     // 密碼比對緩衝 (分鐘)：來源 pwdlastset > 鏡像 AD pwdLastSet - 緩衝 即覆寫密碼
     private int pwdBufferMinutes = 0;
 
-    // 刪除鏡像 AD 上來源已不存在的物件 (帳號、群組、OU)
-    private Remove remove = new Remove();
+    // 刪除鏡像 AD 上來源已不存在的物件 (帳號、群組、OU)：不另設開關，與 ADWS204X 共用
+    // activedirectory.service.removeuser.enabled (-removeaduser) / removeuser.maxlimit，鏡像與主 AD 刪除原則一致
 
     // 鏡像 AD 連線
     private TargetLdapProperties ldap = new TargetLdapProperties();
-
-    @Data
-    public static class Remove {
-
-        // 是否刪除
-        private boolean enabled = false;
-
-        // 各類物件 (帳號、群組、OU) 待刪除數量達此上限時，該類整批不刪
-        private int maxlimit = 10;
-    }
 }

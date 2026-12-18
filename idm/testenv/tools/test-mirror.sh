@@ -6,6 +6,7 @@
 # 1. 建立鏡像；第二次執行應無異動
 # 2. 製造落差：外網 AD 改「密碼永不過期」、鏡像設到期日、sn 為空時鏡像 sAMAccountName 被改 → 應被修正，之後再無異動
 # 3. 以同一組密碼登入外網 AD 與鏡像 AD，兩邊結果應一致
+# 4. 刪除：模擬外網 204 刪除帳號（details 刪掉該列）→ -removeaduser false 不刪；依 removeuser 設定（B01ex 為開啟）則刪除
 cd "$(dirname "$0")/.."
 C=adsync-samba-trans-1
 D='DC=fia,DC=gov,DC=tw'
@@ -29,8 +30,10 @@ docker exec "$C" samba-tool ou create "$MOF" 2>&1 | tail -1
 docker compose --profile proxy rm -sf interceptor-ex ldap-proxy >/dev/null 2>&1   # 清掉代理中 samba-trans 舊的代管值
 tools/up-proxy.sh || exit 1
 
-run206() {  # $1=標籤
-  local log="logs/$(date +%Y%m%d-%H%M%S)_B01_ex_ADWS206X_$1.log"
+cnt() { grep -c "$1" "$log"; }
+run206() {  # $1=標籤 $2...=額外的 job 參數（例：-removeaduser false）
+  local tag=$1; shift
+  log="logs/$(date +%Y%m%d-%H%M%S)_B01_ex_ADWS206X_$tag.log"
   docker exec -u jenkins -w /var/jenkins_home adsync-jenkins-1 java -jar \
     -Dspring.config.additional-location=/var/jenkins_home/activedirectory_sync/application-B01ex.yml \
     -Dkms.client.jceks.name=/var/jenkins_home/activedirectory_sync/adws.jceks \
@@ -42,11 +45,13 @@ run206() {  # $1=標籤
     -Dactivedirectory.service.mirror.ldap.username="$U" \
     -Dactivedirectory.service.mirror.ldap.password="$P" \
     /var/jenkins_home/activedirectory_sync/cht-activedirectory-sync-connector-1.0.jar \
-    -name ADWS206X -basedn "$BASEDN" > "$log" 2>&1
+    -name ADWS206X -basedn "$BASEDN" "$@" > "$log" 2>&1
   local rc=$?
-  printf '## 206 [%s] exit=%s  add ou/group/person=%s/%s/%s  move=%s  modify ou/group/person=%s/%s/%s  password=%s  member +/-=%s/%s  errors=%s
-' "$1" "$rc"     "$(grep -c ') Add ou ' "$log")" "$(grep -c ') Add group ' "$log")" "$(grep -c ') Add person ' "$log")"     "$(grep -c ') Move ' "$log")" "$(grep -c ') Modify ou ' "$log")" "$(grep -c ') Modify group ' "$log")" "$(grep -c ') Modify person ' "$log")"     "$(grep -c ') Change password ' "$log")" "$(grep -c ') Add member ' "$log")" "$(grep -c ') Remove member ' "$log")"     "$(grep ' ERROR ' "$log" | grep -vc LevelChange)"
-  grep -E 'Modify person <|extra attributes' "$log" | sed -E 's/^.*\] [^:]+: +/   /' | cut -c1-200 | head -6
+  printf '## 206 [%s] exit=%s  add ou/group/person=%s/%s/%s  move=%s  modify ou/group/person=%s/%s/%s  password=%s  member +/-=%s/%s  delete=%s  errors=%s\n' \
+    "$tag" "$rc" "$(cnt ') Add ou ')" "$(cnt ') Add group ')" "$(cnt ') Add person ')" "$(cnt ') Move ')" \
+    "$(cnt ') Modify ou ')" "$(cnt ') Modify group ')" "$(cnt ') Modify person ')" "$(cnt ') Change password ')" \
+    "$(cnt ') Add member ')" "$(cnt ') Remove member ')" "$(cnt ') Delete ')" "$(grep ' ERROR ' "$log" | grep -vc LevelChange)"
+  grep -E 'Modify person <|extra attributes|\) Delete |removeuser.enabled is false|over max limit' "$log" | sed -E 's/^.*\] [^:]+: +/   /' | cut -c1-200 | head -6
   grep -E ' ERROR ' "$log" | grep -v LevelChange | sed -E 's/^.*\] [^:]+: +/   ERR /' | cut -c1-200 | sort | uniq -c | head -5
 }
 
@@ -58,8 +63,8 @@ run206 run2
 mapfile -t users < <(pex "select samaccountname from exidm.connector_space_ad_person_details
                           where placeholder='external' and unicodepwd is not null and dn ilike '%$BASEDN' order by cn")
 echo "   帳號（有回寫密碼）: ${users[*]}  鏡像帳號數: $(mq '(objectClass=user)' dn | grep -c '^dn:')"
-[ ${#users[@]} -ge 3 ] || { echo "需要至少 3 個有回寫密碼的帳號（先跑 tools/test-trans.sh、tools/test-pwd-ex.sh）"; exit 1; }
-A=${users[0]}; B=${users[1]}; S=${users[2]}
+[ ${#users[@]} -ge 4 ] || { echo "需要至少 4 個有回寫密碼的帳號（先跑 tools/test-trans.sh、tools/test-pwd-ex.sh）"; exit 1; }
+A=${users[0]}; B=${users[1]}; S=${users[2]}; X=${users[3]}
 dnof() { mq "(sAMAccountName=$1)" dn | sed -n 's/^dn: //p'; }
 
 echo "================ 2) 製造落差"
@@ -67,11 +72,7 @@ exdn=$(pex "select dn from exidm.connector_space_ad_person_details where placeho
 cur=$(pex "select useraccountcontrol from exidm.connector_space_ad_person_details where placeholder='external' and samaccountname='$A'")
 newuac=66048; [ "$cur" = 66048 ] && newuac=512   # 每次都切換，確保產生落差
 echo "   [A] 外網 AD $A userAccountControl $cur → $newuac（66048 = 密碼永不過期）"
-printf 'dn: %s
-changetype: modify
-replace: userAccountControl
-userAccountControl: %s
-' "$exdn" "$newuac" | xm | tail -1
+printf 'dn: %s\nchangetype: modify\nreplace: userAccountControl\nuserAccountControl: %s\n' "$exdn" "$newuac" | xm | tail -1
 for j in '擷取外網AD資料(B01ROOT)' '擷取外網AD資料(BELROOT)'; do
   echo "   $(LDAP_PROXY=10.22.242.41 tools/run-job.sh B01 外網 "$j" 2>&1 | grep -oE 'exit=[0-9]+') $j"
 done
@@ -104,3 +105,12 @@ for u in "${users[@]}"; do
     printf '   %-8s 外網AD=%s 鏡像AD=%s %s\n' "$u" "$ex" "$mi" "$([ "$ex" = "$mi" ] && echo 一致 || echo '<< 不一致')"
   done
 done
+
+echo "================ 5) 刪除：外網 details 已沒有 $X（模擬外網 204 刪除）"
+echo "   delete details row: $(pex "delete from exidm.connector_space_ad_person_details where placeholder='external' and samaccountname='$X' returning cn")"
+run206 del-off -removeaduser false
+echo "   鏡像 $X: $(mq "(cn=$X)" dn | grep -c '^dn:')（removeuser 關閉，應仍為 1）"
+run206 del-on
+echo "   鏡像 $X: $(mq "(cn=$X)" dn | grep -c '^dn:')（removeuser 開啟，應為 0）"
+run206 del-again
+echo "   （下一輪外網 201 掃描會因 AD 仍有 $X 而重新寫回 details）"

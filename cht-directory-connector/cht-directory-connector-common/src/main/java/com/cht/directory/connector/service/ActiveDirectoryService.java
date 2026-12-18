@@ -696,7 +696,7 @@ public class ActiveDirectoryService extends BaseDirectoryService {
         modifications.add(modification);
 
         // 系統保護屬性，不能 DELETE 或 REPLACE 空值
-        if (!StringUtils.isEmpty(sn)) {
+        if (!StringUtils.isEmpty(sAMAccountName)) {
             modification = new ModifyObject.Modification();
             modification.setType(ModificationType.REPLACE_INT_VALUE);
             modification.setAttribute("sAMAccountName");
