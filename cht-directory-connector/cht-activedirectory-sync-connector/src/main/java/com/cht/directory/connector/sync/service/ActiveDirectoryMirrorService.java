@@ -619,16 +619,27 @@ public class ActiveDirectoryMirrorService {
                     log.info("(Dryrun : {}) Modify person <{}> attributes changed : {}", serviceParameters.isDryrun(),
                             currentDn, diffAttrs);
 
-                    if (!serviceParameters.isDryrun())
-                        checkResult(currentDn, "modify person", mirrorAdService.modifyOrganizationPerson(currentDn,
+                    if (!serviceParameters.isDryrun()) {
+
+                        LDAPResult result = mirrorAdService.modifyOrganizationPerson(currentDn,
                                 details.getCn(), details.getEmployeeid(), details.getSn(), details.getOu(),
                                 details.getExtensionattribute1(), details.getExtensionattribute2(),
-                                details.getAccountexpires(), upn, details.getSamaccountname(), details.getTitle(),
+                                TargetDirectorySupport.accountExpiresToWrite(details.getAccountexpires()), upn,
+                                details.getSamaccountname(), details.getTitle(),
                                 details.getDepartment(), details.getExtensionattribute10(),
                                 details.getExtensionattribute11(), details.getExtensionattribute12(),
                                 details.getExtensionattribute13(), details.getExtensionattribute14(),
                                 details.getExtensionattribute15(), details.getDisplayname(),
-                                details.getUseraccountcontrol(), details.getUserparameters(), details.getPager()));
+                                details.getUseraccountcontrol(), details.getUserparameters(), details.getPager());
+                        checkResult(currentDn, "modify person", result);
+
+                        if (ResultCode.SUCCESS.equals(result.getResultCode())) {
+
+                            result = targetDirectorySupport.modifyPersonExtras(mirrorAdService, currentDn, details);
+                            if (null != result)
+                                checkResult(currentDn, "modify person extras", result);
+                        }
+                    }
                 }
 
                 if (targetDirectorySupport.isPasswordChanged(details, target, mirrorProperties.getPwdBufferMinutes()))
@@ -660,7 +671,8 @@ public class ActiveDirectoryMirrorService {
 
         LDAPResult result = mirrorAdService.addOrganizationPerson(dn, details.getCn(), details.getEmployeeid(),
                 details.getSn(), details.getOu(), details.getExtensionattribute1(), details.getExtensionattribute2(),
-                details.getAccountexpires(), upn, details.getSamaccountname(), details.getTitle(),
+                TargetDirectorySupport.accountExpiresToWrite(details.getAccountexpires()), upn,
+                details.getSamaccountname(), details.getTitle(),
                 details.getDepartment(), details.getExtensionattribute10(), details.getExtensionattribute11(),
                 details.getExtensionattribute12(), details.getExtensionattribute13(),
                 details.getExtensionattribute14(), details.getExtensionattribute15(), details.getDisplayname(),

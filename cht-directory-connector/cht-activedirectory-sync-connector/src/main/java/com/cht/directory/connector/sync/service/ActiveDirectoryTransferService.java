@@ -302,7 +302,8 @@ public class ActiveDirectoryTransferService {
 
                 LDAPResult result = targetAdService.addOrganizationPerson(dn, source.getCn(),
                         source.getEmployeeid(), source.getSn(), source.getOu(), source.getExtensionattribute1(),
-                        source.getExtensionattribute2(), source.getAccountexpires(), source.getCn() + upndomain,
+                        source.getExtensionattribute2(), TargetDirectorySupport.accountExpiresToWrite(source.getAccountexpires()),
+                        source.getCn() + upndomain,
                         source.getSamaccountname(), source.getTitle(), source.getDepartment(),
                         source.getExtensionattribute10(), source.getExtensionattribute11(),
                         source.getExtensionattribute12(), source.getExtensionattribute13(),
@@ -334,7 +335,8 @@ public class ActiveDirectoryTransferService {
 
                 LDAPResult result = targetAdService.modifyOrganizationPerson(dn, source.getCn(),
                         source.getEmployeeid(), source.getSn(), source.getOu(), source.getExtensionattribute1(),
-                        source.getExtensionattribute2(), source.getAccountexpires(), source.getCn() + upndomain,
+                        source.getExtensionattribute2(), TargetDirectorySupport.accountExpiresToWrite(source.getAccountexpires()),
+                        source.getCn() + upndomain,
                         source.getSamaccountname(), source.getTitle(), source.getDepartment(),
                         source.getExtensionattribute10(), source.getExtensionattribute11(),
                         source.getExtensionattribute12(), source.getExtensionattribute13(),
@@ -343,6 +345,13 @@ public class ActiveDirectoryTransferService {
                         source.getPager());
 
                 checkResult(dn, "modify", result);
+
+                if (ResultCode.SUCCESS.equals(result.getResultCode())) {
+
+                    result = targetDirectorySupport.modifyPersonExtras(targetAdService, dn, source);
+                    if (null != result)
+                        checkResult(dn, "modify extras", result);
+                }
             } catch (Exception ex) {
 
                 recordError(dn, ex);
