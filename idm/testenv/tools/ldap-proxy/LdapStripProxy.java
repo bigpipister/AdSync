@@ -5,14 +5,26 @@
 //   java -cp unboundid-ldapsdk.jar LdapStripProxy.java <keystore.p12> <密碼> <監聽埠=後端主機:埠> ...
 // STRIP_ATTRS：要代管的屬性（逗號分隔，預設 userParameters）。代管的值只存在記憶體：
 // 後端 AD 還原快照或重建時要一併重啟代理（docker compose rm -sf ldap-proxy）
+//
+// 密碼過濾 DLL 模擬（Samba 沒有 Windows 的 password filter）：
+//   PWD_HOOK_PORT=636  PWD_HOOK_URL=http://127.0.0.1:3888/adws/  PWD_HOOK_BIND_DN=...  PWD_HOOK_BIND_PW=...
+//   經該埠成功寫入 unicodePwd（新增帳號或改/重設密碼）後，與 adpwdfilter.dll 相同 POST
+//   {"name":sAMAccountName,"password":新密碼} 給攔截服務；sAMAccountName 以 bind 帳號回查（cn 不一定等於 sAMAccountName）
 import com.unboundid.ldap.listener.*;
 import com.unboundid.ldap.protocol.*;
 import com.unboundid.ldap.sdk.*;
 import com.unboundid.util.ObjectPair;
 import com.unboundid.util.ssl.*;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class LdapStripProxy {
 
@@ -24,19 +36,80 @@ public class LdapStripProxy {
 
         SSLUtil serverSsl = new SSLUtil(new KeyStoreKeyManager(args[0], args[1].toCharArray(), "PKCS12", null), null);
         SSLUtil clientSsl = new SSLUtil(new TrustAllTrustManager());
+        String hookPort = System.getenv("PWD_HOOK_PORT");
 
         for (int i = 2; i < args.length; i++) {
             String[] p = args[i].split("[=:]");
             int port = Integer.parseInt(p[0]);
             ServerSet backend = new SingleServerSet(p[1], Integer.parseInt(p[2]), clientSsl.createSSLSocketFactory());
             Store store = new Store(p[1] + ":" + p[2]);   // 每個後端各自一份代管值
+            if (p[0].equals(hookPort))
+                store.hook = new PwdHook(store.name, backend, System.getenv("PWD_HOOK_URL"),
+                        System.getenv("PWD_HOOK_BIND_DN"), System.getenv("PWD_HOOK_BIND_PW"));
             LDAPListenerConfig cfg = new LDAPListenerConfig(port,
                     new StripHandler(new ProxyRequestHandler(backend), null, store));
             cfg.setServerSocketFactory(serverSsl.createSSLServerSocketFactory());
             new LDAPListener(cfg).startListening();
-            System.out.printf("listening :%d -> %s  strip=%s%n", port, store.name, STRIP);
+            System.out.printf("listening :%d -> %s  strip=%s  pwd-hook=%s%n", port, store.name, STRIP,
+                    store.hook == null ? "-" : store.hook.url);
         }
         Thread.currentThread().join();
+    }
+
+    /** 模擬 adpwdfilter.dll：密碼寫入成功後通知攔截服務（依序送出，不擋 LDAP 回應） */
+    static class PwdHook {
+        final String name;
+        final ServerSet backend;
+        final String url;
+        final String bindDn;
+        final String bindPw;
+        final HttpClient http = HttpClient.newHttpClient();
+        final ExecutorService queue = Executors.newSingleThreadExecutor();
+        LDAPConnectionPool pool;
+
+        PwdHook(String name, ServerSet backend, String url, String bindDn, String bindPw) {
+            this.name = name;
+            this.backend = backend;
+            this.url = url;
+            this.bindDn = bindDn;
+            this.bindPw = bindPw;
+        }
+
+        synchronized LDAPConnectionPool pool() throws LDAPException {
+            if (pool == null)   // 用到才連：代理啟動時後端 AD 可能還沒好
+                pool = new LDAPConnectionPool(backend, new SimpleBindRequest(bindDn, bindPw), 1, 2);
+            return pool;
+        }
+
+        void notify(String dn, byte[] unicodePwd) {
+            queue.submit(() -> {
+                try {
+                    // unicodePwd = UTF-16LE 的 "密碼"（含前後雙引號）
+                    String pw = new String(unicodePwd, StandardCharsets.UTF_16LE);
+                    if (pw.length() >= 2 && pw.startsWith("\"") && pw.endsWith("\""))
+                        pw = pw.substring(1, pw.length() - 1);
+                    SearchResultEntry e = pool().getEntry(dn, "sAMAccountName");
+                    String sam = e == null ? null : e.getAttributeValue("sAMAccountName");
+                    if (sam == null) {
+                        System.out.printf("[%s] pwd-hook %s : sAMAccountName not found%n", name, dn);
+                        return;
+                    }
+                    // 與 DLL 相同：body 直接字串串接，不跳脫
+                    String body = "{\"name\":\"" + sam + "\",\"password\":\"" + pw + "\"}";
+                    HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create(url))
+                            .header("Content-type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build(),
+                            HttpResponse.BodyHandlers.ofString());
+                    System.out.printf("[%s] pwd-hook %s (%s) -> %d %s%n", name, sam, dn, r.statusCode(), r.body());
+                } catch (Exception ex) {
+                    System.out.printf("[%s] pwd-hook %s failed : %s%n", name, dn, ex);
+                }
+            });
+        }
+    }
+
+    static boolean isPwd(String attr) {
+        return "unicodepwd".equalsIgnoreCase(attr);
     }
 
     static boolean managed(String attr) {
@@ -55,6 +128,7 @@ public class LdapStripProxy {
     static class Store {
         final String name;
         final Map<String, Map<String, Attribute>> values = new ConcurrentHashMap<>();
+        PwdHook hook;   // 有設時：密碼寫入成功後通知攔截服務
 
         Store(String name) {
             this.name = name;
@@ -121,6 +195,9 @@ public class LdapStripProxy {
                     store.set(r.getDN(), a);
                     System.out.printf("[%s] add    %s : %s=%s%n", store.name, r.getDN(), a.getName(), a.getValue());
                 }
+                if (store.hook != null)   // 新增帳號時帶的密碼，DLL 一樣會收到通知
+                    for (Attribute a : keep)
+                        if (isPwd(a.getName()) && a.hasValue()) store.hook.notify(r.getDN(), a.getValueByteArray());
             }
             return resp;
         }
@@ -130,12 +207,25 @@ public class LdapStripProxy {
             List<Modification> keep = new ArrayList<>();
             List<Modification> held = new ArrayList<>();
             for (Modification m : r.getModifications()) (managed(m.getAttributeName()) ? held : keep).add(m);
-            if (held.isEmpty()) return d.processModifyRequest(id, r, c);
 
-            LDAPMessage resp = keep.isEmpty()   // 只改代管屬性：不送後端，視同成功（真 AD 會寫入）
-                    ? new LDAPMessage(id, new ModifyResponseProtocolOp(ResultCode.SUCCESS_INT_VALUE, null, null, null), (List<Control>) null)
-                    : d.processModifyRequest(id, new ModifyRequestProtocolOp(r.getDN(), keep), c);
-            if (success(resp.getModifyResponseProtocolOp().getResultCode()))
+            // 新密碼：管理者重設為 REPLACE，使用者自行變更為 DELETE 舊 + ADD 新
+            byte[] newPwd = null;
+            for (Modification m : keep)
+                if (isPwd(m.getAttributeName()) && m.getModificationType() != ModificationType.DELETE && m.hasValue())
+                    newPwd = m.getValueByteArrays()[0];
+
+            LDAPMessage resp;
+            if (held.isEmpty())
+                resp = d.processModifyRequest(id, r, c);
+            else if (keep.isEmpty())   // 只改代管屬性：不送後端，視同成功（真 AD 會寫入）
+                resp = new LDAPMessage(id, new ModifyResponseProtocolOp(ResultCode.SUCCESS_INT_VALUE, null, null, null), (List<Control>) null);
+            else
+                resp = d.processModifyRequest(id, new ModifyRequestProtocolOp(r.getDN(), keep), c);
+
+            boolean ok = success(resp.getModifyResponseProtocolOp().getResultCode());
+            if (ok && newPwd != null && store.hook != null)
+                store.hook.notify(r.getDN(), newPwd);
+            if (ok)
                 for (Modification m : held) {
                     if (m.getModificationType() == ModificationType.DELETE || !m.hasValue())
                         store.remove(r.getDN(), m.getAttributeName());

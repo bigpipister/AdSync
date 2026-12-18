@@ -22,8 +22,8 @@ for v in ${ONLY:-old new}; do
   dir=$old; [ $v = new ] && dir=$new
   log "restore snapshot base"; tools/snapshot.sh restore base || exit 1
   ./adsync.sh up > /dev/null 2>&1
-  [ -n "${LDAP_PROXY:-}" ] && docker compose --profile proxy up -d ldap-proxy > /dev/null 2>&1
   sleep 25
+  [ -n "${LDAP_PROXY:-}" ] && { tools/up-proxy.sh || exit 1; }   # 代理 + 外網密碼攔截
   ./adsync.sh deploy-jar "$dir/$J"
   log "run-all $v$TAG ($(md5sum "$dir/$J" | cut -c1-12))"
   tools/run-all.sh "$v$TAG" > "logs/regression-$v$TAG.txt" 2>&1
