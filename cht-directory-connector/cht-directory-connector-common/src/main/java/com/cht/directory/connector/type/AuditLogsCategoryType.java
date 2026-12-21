@@ -43,6 +43,9 @@ public enum AuditLogsCategoryType {
     OrganizationalUnitManagement_UpdateOrganizationalUnitAttribute("OrganizationalUnitManagement",
             "Update organizational unit attribute"),
 
+    OrganizationalUnitManagement_MoveOrganizationalUnit("OrganizationalUnitManagement",
+            "Move organizational unit"),
+
     GroupManagement_CreateGroup("GroupManagement", "Create group"),
 
     GroupManagement_DeleteGroup("GroupManagement", "Delete group"),

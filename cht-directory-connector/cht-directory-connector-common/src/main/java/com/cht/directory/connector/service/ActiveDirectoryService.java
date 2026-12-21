@@ -345,14 +345,52 @@ public class ActiveDirectoryService extends BaseDirectoryService {
     public LDAPResult changeOrganizationUnit(String oldOuDn, String ou, String newOuDn)
             throws Exception {
 
-        // TODO
-        LDIFChangeRecord ldifChangeRecord = new LDIFModifyDNChangeRecord(oldOuDn, ou, true,
-                newOuDn);
-        LDAPResult changeResult = ldifChangeRecord.processChange(connectionPool);
+        LDAPResult changeResult = modifyDn(oldOuDn, ou, newOuDn,
+                AuditLogsCategoryType.OrganizationalUnitManagement_MoveOrganizationalUnit);
 
         log.info("result = {}", changeResult);
 
         return changeResult;
+    }
+
+    /**
+     * 搬移物件 (ModifyDN) 並寫入 audit_logs；失敗時同樣記錄 FAILURE 後拋出例外 (同 BaseDirectoryService.modify)
+     * targetresources 記搬移後的 DN
+     */
+    private LDAPResult modifyDn(String oldDn, String newRdn, String newSuperiorDn,
+            AuditLogsCategoryType auditLogsCategoryType) throws Exception {
+
+        LDIFChangeRecord ldifChangeRecord = new LDIFModifyDNChangeRecord(oldDn, newRdn, true,
+                newSuperiorDn);
+        String targetDn = newRdn + "," + newSuperiorDn;
+        Long startTime = new Date().getTime();
+
+        try {
+            LDAPResult result = ldifChangeRecord.processChange(connectionPool);
+            Long endTime = new Date().getTime();
+
+            AuditLogsResult auditLogsResult = (result.getResultCode()
+                    .intValue() == LDAPResultCode.LDAP_SUCCESS.getCode()) ? AuditLogsResult.SUCCESS
+                            : AuditLogsResult.FAILURE;
+
+            auditLogsService.audit(auditLogsCategoryType.getActivityDisplayName(),
+                    ldifChangeRecord.toLDIFString(), auditLogsCategoryType.getCategory(), "",
+                    this.getClass().getName(), auditLogsResult, result.getResultCode().intValue(),
+                    result.getResultString(), targetDn, endTime - startTime);
+
+            return result;
+        } catch (LDAPException ex) {
+
+            Long endTime = new Date().getTime();
+            String resultString = StringUtils.defaultString(ex.getResultString()).replace("\0", "");
+
+            auditLogsService.audit(auditLogsCategoryType.getActivityDisplayName(),
+                    ldifChangeRecord.toLDIFString(), auditLogsCategoryType.getCategory(), "",
+                    this.getClass().getName(), AuditLogsResult.FAILURE, ex.getResultCode().intValue(),
+                    resultString, targetDn, endTime - startTime);
+
+            throw ex;
+        }
     }
 
     public boolean checkOrganizationUnitGroupMember(String groupDn, String memberDn)
@@ -571,10 +609,8 @@ public class ActiveDirectoryService extends BaseDirectoryService {
     public LDAPResult changeOrganizationPerson(String oldUserDn, String userCn, String newOrgDn)
             throws Exception {
 
-        // TODO
-        LDIFChangeRecord ldifChangeRecord = new LDIFModifyDNChangeRecord(oldUserDn, userCn, true,
-                newOrgDn);
-        LDAPResult changeResult = ldifChangeRecord.processChange(connectionPool);
+        LDAPResult changeResult = modifyDn(oldUserDn, userCn, newOrgDn,
+                AuditLogsCategoryType.UserManagement_MoveUser);
 
         log.info("  result = {}", changeResult);
 
