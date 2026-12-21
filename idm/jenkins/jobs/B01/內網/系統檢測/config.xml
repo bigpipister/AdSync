@@ -351,6 +351,132 @@ while IFS=$&apos;\t&apos; read -r REGION_LABEL DN DISPLAY STARTTW OPSTATUS TIME_
   } &gt;&gt; email.html
 done &lt;&lt;&lt; &quot;$STATUS_ROWS&quot;
 
+# ---------- 各網域異動統計（audit_logs；預設昨天整天，STATS_DAY_OFFSET=0 為今天，測試用） ----------
+# 以 targetresources 的 DC= 結尾分網域；同一物件（網域 + DN 第一段）同一操作只算一次，成功、失敗分開
+# OU 搬移造成的底下帳號移動失敗不計（稽核明細仍保留）
+STATS_DAY_OFFSET=&quot;${STATS_DAY_OFFSET:-1}&quot;
+STATS_DAY=&quot;$(TZ=Asia/Taipei date -d &quot;-${STATS_DAY_OFFSET} day&quot; +%F)&quot;
+if [[ &quot;$AUDIT_ACTDT_TYPE&quot; == &quot;ts&quot; ]]; then
+  STATS_BOUNDS=&quot;SELECT ((now() AT TIME ZONE &apos;Asia/Taipei&apos;)::date - ${STATS_DAY_OFFSET})::timestamp AS s,
+                       ((now() AT TIME ZONE &apos;Asia/Taipei&apos;)::date - ${STATS_DAY_OFFSET} + 1)::timestamp AS e&quot;
+else
+  STATS_BOUNDS=&quot;SELECT (((now() AT TIME ZONE &apos;Asia/Taipei&apos;)::date - ${STATS_DAY_OFFSET})::timestamp AT TIME ZONE &apos;Asia/Taipei&apos;) AS s,
+                       (((now() AT TIME ZONE &apos;Asia/Taipei&apos;)::date - ${STATS_DAY_OFFSET} + 1)::timestamp AT TIME ZONE &apos;Asia/Taipei&apos;) AS e&quot;
+fi
+STATS_SQL=&quot;
+  WITH bounds AS (${STATS_BOUNDS}),
+  ou_moved AS (
+    SELECT DISTINCT lower(targetresources) AS dn
+    FROM ${AUDIT_FQTN}, bounds
+    WHERE activitydatetime &gt;= bounds.s AND activitydatetime &lt; bounds.e
+      AND activitydisplayname = &apos;Move organizational unit&apos; AND result = &apos;SUCCESS&apos;
+  ),
+  a AS (
+    SELECT regexp_replace(lower(substring(targetresources from &apos;(?i)DC=.*\$&apos;)), &apos;dc=&apos;, &apos;DC=&apos;, &apos;g&apos;) AS domain,
+           lower(split_part(targetresources, &apos;,&apos;, 1)) AS rdn,
+           CASE WHEN activitydisplayname IN (&apos;Create organizational unit&apos;, &apos;Move organizational unit&apos;,
+                                             &apos;Update organizational unit attribute&apos;) THEN 1
+                WHEN activitydisplayname IN (&apos;Create group&apos;, &apos;Update group attribute&apos;) THEN 2
+                WHEN activitydisplayname IN (&apos;Create user&apos;, &apos;Move user&apos;, &apos;Update user attribute&apos;,
+                                             &apos;Delete user&apos;, &apos;User password changes&apos;) THEN 3 END AS obj,
+           CASE WHEN activitydisplayname LIKE &apos;Create %&apos; THEN &apos;add&apos;
+                WHEN activitydisplayname LIKE &apos;Move %&apos; THEN &apos;move&apos;
+                WHEN activitydisplayname LIKE &apos;Update %&apos; THEN &apos;mod&apos;
+                WHEN activitydisplayname = &apos;Delete user&apos; THEN &apos;del&apos;
+                WHEN activitydisplayname = &apos;User password changes&apos; THEN &apos;pwd&apos; END AS op,
+           result
+    FROM ${AUDIT_FQTN}, bounds
+    WHERE activitydatetime &gt;= bounds.s AND activitydatetime &lt; bounds.e
+      -- OU 搬移時帳號已隨 OU 移到新位置，之後逐筆帳號移動找不到舊 DN 而失敗：預期行為，不列入統計
+      AND NOT (activitydisplayname = &apos;Move user&apos; AND result &lt;&gt; &apos;SUCCESS&apos;
+               AND EXISTS (SELECT 1 FROM ou_moved o
+                           WHERE right(lower(targetresources), length(o.dn) + 1) = &apos;,&apos; || o.dn))
+  )
+  SELECT domain,
+         CASE obj WHEN 1 THEN &apos;OU&apos; WHEN 2 THEN &apos;群組&apos; ELSE &apos;帳號&apos; END,
+         COUNT(DISTINCT rdn) FILTER (WHERE op = &apos;add&apos;  AND result = &apos;SUCCESS&apos;),
+         COUNT(DISTINCT rdn) FILTER (WHERE op = &apos;add&apos;  AND result &lt;&gt; &apos;SUCCESS&apos;),
+         COUNT(DISTINCT rdn) FILTER (WHERE op = &apos;move&apos; AND result = &apos;SUCCESS&apos;),
+         COUNT(DISTINCT rdn) FILTER (WHERE op = &apos;move&apos; AND result &lt;&gt; &apos;SUCCESS&apos;),
+         COUNT(DISTINCT rdn) FILTER (WHERE op = &apos;mod&apos;  AND result = &apos;SUCCESS&apos;),
+         COUNT(DISTINCT rdn) FILTER (WHERE op = &apos;mod&apos;  AND result &lt;&gt; &apos;SUCCESS&apos;),
+         COUNT(DISTINCT rdn) FILTER (WHERE op = &apos;del&apos;  AND result = &apos;SUCCESS&apos;),
+         COUNT(DISTINCT rdn) FILTER (WHERE op = &apos;del&apos;  AND result &lt;&gt; &apos;SUCCESS&apos;),
+         COUNT(DISTINCT rdn) FILTER (WHERE op = &apos;pwd&apos;  AND result = &apos;SUCCESS&apos;),
+         COUNT(DISTINCT rdn) FILTER (WHERE op = &apos;pwd&apos;  AND result &lt;&gt; &apos;SUCCESS&apos;)
+  FROM a
+  WHERE obj IS NOT NULL AND COALESCE(domain, &apos;&apos;) &lt;&gt; &apos;&apos;
+  GROUP BY domain, obj
+  ORDER BY domain, obj;
+&quot;
+STATS_ROWS=&quot;$(
+  PGPASSWORD=&quot;$PGPASSWORD&quot; psql -h &quot;$PGHOST&quot; -p &quot;$PGPORT&quot; -U &quot;$PGUSER&quot; -d &quot;$PGDATABASE&quot; \
+    -v ON_ERROR_STOP=1 -q -t -A -F $&apos;\t&apos; \
+    -c &quot;SET TIME ZONE &apos;Asia/Taipei&apos;; $STATS_SQL&quot;
+)&quot;
+
+# 一格：成功數；失敗 &gt; 0 時加上紅字失敗數；不適用的操作為 -
+stat_cell() {
+  local s=&quot;${1:-0}&quot; f=&quot;${2:-0}&quot;
+  if [[ &quot;$f&quot; != &quot;0&quot; ]]; then
+    printf &apos;%s / &lt;span class=&quot;bad&quot;&gt;失敗 %s&lt;/span&gt;&apos; &quot;$s&quot; &quot;$f&quot;
+  else
+    printf &apos;%s&apos; &quot;$s&quot;
+  fi
+}
+
+cat &gt;&gt; email.html &lt;&lt;EOF
+      &lt;/tbody&gt;
+    &lt;/table&gt;
+
+    &lt;h4&gt;各網域異動統計（${STATS_DAY}，依物件計數：同一物件重複異動只算一次）&lt;/h4&gt;
+    &lt;table&gt;
+      &lt;thead&gt;
+        &lt;tr&gt;
+          &lt;th&gt;網域&lt;/th&gt;
+          &lt;th&gt;物件&lt;/th&gt;
+          &lt;th&gt;新增&lt;/th&gt;
+          &lt;th&gt;移動&lt;/th&gt;
+          &lt;th&gt;異動&lt;/th&gt;
+          &lt;th&gt;刪除&lt;/th&gt;
+          &lt;th&gt;密碼&lt;/th&gt;
+        &lt;/tr&gt;
+      &lt;/thead&gt;
+      &lt;tbody&gt;
+EOF
+
+STATS_ANY=0
+PREV_DOMAIN=&quot;&quot;
+while IFS=$&apos;\t&apos; read -r S_DOMAIN S_OBJ ADD_S ADD_F MOVE_S MOVE_F MOD_S MOD_F DEL_S DEL_F PWD_S PWD_F; do
+  [[ -z &quot;${S_DOMAIN}${S_OBJ}&quot; ]] &amp;&amp; continue
+  STATS_ANY=1
+  C_ADD=&quot;$(stat_cell &quot;$ADD_S&quot; &quot;$ADD_F&quot;)&quot;
+  C_MOVE=&quot;-&quot;; C_MOD=&quot;$(stat_cell &quot;$MOD_S&quot; &quot;$MOD_F&quot;)&quot;; C_DEL=&quot;-&quot;; C_PWD=&quot;-&quot;
+  case &quot;$S_OBJ&quot; in
+    OU)   C_MOVE=&quot;$(stat_cell &quot;$MOVE_S&quot; &quot;$MOVE_F&quot;)&quot; ;;
+    帳號) C_MOVE=&quot;$(stat_cell &quot;$MOVE_S&quot; &quot;$MOVE_F&quot;)&quot;; C_DEL=&quot;$(stat_cell &quot;$DEL_S&quot; &quot;$DEL_F&quot;)&quot;; C_PWD=&quot;$(stat_cell &quot;$PWD_S&quot; &quot;$PWD_F&quot;)&quot; ;;
+  esac
+  D_CELL=&quot;&quot;; [[ &quot;$S_DOMAIN&quot; != &quot;$PREV_DOMAIN&quot; ]] &amp;&amp; D_CELL=&quot;$(html_escape &quot;$S_DOMAIN&quot;)&quot;
+  PREV_DOMAIN=&quot;$S_DOMAIN&quot;
+  {
+    echo &quot;        &lt;tr&gt;&quot;
+    echo &quot;          &lt;td class=\&quot;dn\&quot;&gt;${D_CELL}&lt;/td&gt;&quot;
+    echo &quot;          &lt;td&gt;$(html_escape &quot;$S_OBJ&quot;)&lt;/td&gt;&quot;
+    echo &quot;          &lt;td&gt;${C_ADD}&lt;/td&gt;&quot;
+    echo &quot;          &lt;td&gt;${C_MOVE}&lt;/td&gt;&quot;
+    echo &quot;          &lt;td&gt;${C_MOD}&lt;/td&gt;&quot;
+    echo &quot;          &lt;td&gt;${C_DEL}&lt;/td&gt;&quot;
+    echo &quot;          &lt;td&gt;${C_PWD}&lt;/td&gt;&quot;
+    echo &quot;        &lt;/tr&gt;&quot;
+  } &gt;&gt; email.html
+done &lt;&lt;&lt; &quot;$STATS_ROWS&quot;
+
+if [[ &quot;$STATS_ANY&quot; -eq 0 ]]; then
+  echo &quot;        &lt;tr&gt;&lt;td colspan=\&quot;7\&quot; class=\&quot;muted\&quot;&gt;（無異動）&lt;/td&gt;&lt;/tr&gt;&quot; &gt;&gt; email.html
+fi
+# 統計表的 &lt;/tbody&gt;&lt;/table&gt; 由下方事件紀錄表開頭的區塊收尾
+
+
 # 事件紀錄表
 cat &gt;&gt; email.html &lt;&lt;&apos;EOF&apos;
       &lt;/tbody&gt;
