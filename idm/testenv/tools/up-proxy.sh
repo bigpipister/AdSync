@@ -10,7 +10,7 @@ docker compose --profile proxy up -d --force-recreate interceptor-ex > /dev/null
 for i in $(seq 1 60); do
   p=$(docker logs adsync-ldap-proxy-1 2>&1 | grep -c '^listening')
   code=$(docker exec adsync-interceptor-ex-1 curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3888/adws/status 2>/dev/null)
-  [ "$p" -ge 2 ] && [ -n "$code" ] && [ "$code" != 000 ] && { echo "ldap-proxy ready, interceptor-ex http $code"; exit 0; }
+  [ "$p" -ge 3 ] && [ -n "$code" ] && [ "$code" != 000 ] && { echo "ldap-proxy ready, interceptor-ex http $code"; exit 0; }
   [ "$(docker inspect -f '{{.State.Running}}' adsync-interceptor-ex-1 2>/dev/null)" != true ] && [ $i -gt 5 ] && {
     echo "interceptor-ex exited"; docker logs --tail 20 adsync-interceptor-ex-1; exit 1; }
   sleep 3

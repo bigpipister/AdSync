@@ -249,17 +249,23 @@ public class LdapStripProxy {
         public LDAPMessage processModifyDNRequest(int id, ModifyDNRequestProtocolOp r, List<Control> c) {
             LDAPMessage resp = d.processModifyDNRequest(id, r, c);
             if (success(resp.getModifyDNResponseProtocolOp().getResultCode())) {
-                Map<String, Attribute> m = store.values.remove(key(r.getDN()));
-                if (m != null) {   // 搬移/改名：代管的值跟著新 DN
-                    String parent = r.getNewSuperiorDN();
-                    if (parent == null) {
-                        try {
-                            parent = new DN(r.getDN()).getParentString();
-                        } catch (LDAPException e) {
-                            parent = "";
-                        }
+                // 搬移/改名：代管的值跟著新 DN；搬 OU 時底下的物件 DN 也一起變，要連子樹一起換
+                String parent = r.getNewSuperiorDN();
+                if (parent == null) {
+                    try {
+                        parent = new DN(r.getDN()).getParentString();
+                    } catch (LDAPException e) {
+                        parent = "";
                     }
-                    store.values.put(key(r.getNewRDN() + "," + parent), m);
+                }
+                String oldKey = key(r.getDN());
+                String newKey = key(r.getNewRDN() + "," + parent);
+                for (String k : new ArrayList<>(store.values.keySet())) {
+                    String moved = k.equals(oldKey) ? newKey
+                            : k.endsWith("," + oldKey) ? k.substring(0, k.length() - oldKey.length()) + newKey : null;
+                    if (moved == null) continue;
+                    Map<String, Attribute> m = store.values.remove(k);
+                    if (m != null) store.values.put(moved, m);
                 }
             }
             return resp;

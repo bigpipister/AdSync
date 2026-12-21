@@ -86,8 +86,28 @@ services:
     networks:
       net-ex: { ipv4_address: 10.22.242.40 }
 
+  # ADWS206X 鏡像 AD（空網域，不匯入 seed）：與 205 的匯整 AD 分開，避免 sAMAccountName 互相衝突
+  # profile mirror：tools/e2e/e2e.sh 才啟動；MOF 根 OU 由測試程式建立
+  samba-mirror:
+    <<: *common
+    image: adsync/samba-ad:test
+    profiles: [ mirror ]
+    hostname: dc-mirror
+    cap_add: [ SYS_ADMIN ]
+    environment:
+      <<: *tz
+      REALM: MIRROR.GOV.TW
+      NETBIOS: MIRROR
+      ADMIN_PASS: "1qaz@WSX3edc"
+      BIND_USER_DN: "CN=MIRRORIDMAdmin,OU=AP,DC=mirror,DC=gov,DC=tw"
+      BIND_USER_PASS: "1qaz@WSX3edc"
+    volumes:
+      - ./volumes/samba-mirror:/var/lib/samba
+    networks:
+      net-ex: { ipv4_address: 10.22.242.42 }
+
   # 測試用 LDAPS 代理：拿掉 Samba 不接受的 userParameters 後轉發（tools/ldap-proxy/LdapStripProxy.java）
-  # profile proxy：外網 job 以 LDAP_PROXY=10.22.242.41 跑時才經過它，:636 → samba-ex、:1636 → samba-trans
+  # profile proxy：外網 job 以 LDAP_PROXY=10.22.242.41 跑時才經過它，:636 → samba-ex、:1636 → samba-trans、:2636 → samba-mirror
   # unboundid-ldapsdk 直接取自 sync jar，與程式用的版本相同
   ldap-proxy:
     <<: *common
@@ -111,7 +131,7 @@ services:
         keytool -genkeypair -alias proxy -keyalg RSA -dname CN=ldap-proxy -validity 3650 \
           -storetype PKCS12 -keystore /tmp/proxy.p12 -storepass changeit >/dev/null 2>&1
         exec java -Xmx256m -cp "/tmp/$$lib" /proxy/LdapStripProxy.java /tmp/proxy.p12 changeit \
-          636=10.22.242.39:636 1636=10.22.242.40:636
+          636=10.22.242.39:636 1636=10.22.242.40:636 2636=10.22.242.42:636
     volumes:
       - ./tools/ldap-proxy:/proxy:ro
       - ./app/activedirectory_sync:/app:ro
