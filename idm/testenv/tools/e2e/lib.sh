@@ -13,6 +13,13 @@ MI_U="CN=MIRRORIDMAdmin,OU=AP,$MI"; MI_PW='1qaz@WSX3edc'
 TR_U="CN=TRANSIDMAdmin,OU=AP,$TR"; TR_PW='1qaz@WSX3edc'
 TR_MOF="OU=AHBDE,$TR"
 BASEDN_EX="OU=MOF,$EX"
+# 內網 PC 用新 AD（E2E_PC=1 才啟用）：密碼落地 (206 -mirror pc1, pwd-landed) 與回寫 (203 -mirror pc1)
+PC='DC=pc,DC=gov,DC=tw'
+PROXY_IN=10.23.88.41
+PC_U="CN=PCIDMAdmin,OU=AP,$PC"; PC_PW='1qaz@WSX3edc'
+PC_MIRROR=pc1
+BASEDN_IN="OU=MOF,$IN"
+pc_on() { [ "${E2E_PC:-}" = 1 ]; }
 APPDIR=app/activedirectory_sync
 EXCLUDE_FILE=$APPDIR/excludepersonfile
 DUMP_ATTRS='objectClass cn ou displayName sAMAccountName groupType memberOf employeeID sn extensionAttribute1
@@ -78,6 +85,27 @@ inpwd() {  # $1=sAMAccountName $2=新密碼
   pw_set "$1" "$2"
 }
 
+# 新 AD 上改密碼：改 samba-pc 的密碼，再模擬該 DC 上的 adpwdfilter.dll POST 給 interceptor-pc（鏡像模式）
+# （相當於使用者在 PC 上按 Ctrl+Alt+Del 變更密碼；帳號需已由 206 建立在新 AD）
+pcpwd() {  # $1=sAMAccountName $2=新密碼
+  echo "--- samba-pc setpassword $1" >> "$RD/action.log"
+  docker exec adsync-samba-pc-1 samba-tool user setpassword "$1" --newpassword="$2" >> "$RD/action.log" 2>&1 \
+    || act_fail "samba-pc setpassword $1 failed"
+  local body resp h
+  body=$(printf '{"name":"%s","password":"%s"}' "$1" "$2")
+  resp=$(docker exec adsync-interceptor-pc-1 curl -s -X POST http://127.0.0.1:3888/adws/ \
+    -H 'Content-type:application/json' --data-binary "$body" 2>&1)
+  echo "--- interceptor-pc POST $1 -> $resp" >> "$RD/action.log"
+  sleep 1
+  h=$(pc_landed_hash "$1")
+  [ -n "$h" ] || act_fail "interceptor-pc 沒有寫入 $1 的密碼"
+  echo "--- mirror pwd $1 hash=$h" >> "$RD/action.log"
+  pw_set "$1" "$2"
+}
+pc_landed_hash() {  # $1=sAMAccountName → 鏡像密碼表的 hash 前 12 碼
+  docker exec adsync-pg-in-1 psql -U inidm -d idmdb -Atc "select left(coalesce(unicodepwd_hash,''),12) from inidm.connector_space_ad_person_mirror_pwd where mirror='$PC_MIRROR' and lower(samaccountname)=lower('$1')" 2>/dev/null
+}
+
 # ---------- 密碼紀錄（bind 驗證用，跨輪保存）----------
 pw_set() { touch "$RUN/passwords.tsv"; grep -v "^$1	" "$RUN/passwords.tsv" > "$RUN/pw.tmp"; printf '%s\t%s\n' "$1" "$2" >> "$RUN/pw.tmp"; mv "$RUN/pw.tmp" "$RUN/passwords.tsv"; }
 pw_get() { awk -F'\t' -v u="$1" '$1==u {print $2}' "$RUN/passwords.tsv" 2>/dev/null; }
@@ -132,6 +160,22 @@ run206() {
     -Dactivedirectory.service.mirrors.m1.ldap.username="$MI_U" \
     -Dactivedirectory.service.mirrors.m1.ldap.password="$MI_PW"
 }
+# 內網 206：內網主 AD → 新 AD（密碼落地，以 hash 比對）；經 ldap-proxy-in 寫入，代理模擬新 AD 的 DLL
+run206in() {
+  JOB_ARGS="-mirror $PC_MIRROR" run_java in ADWS206X-pc ADWS206X "$BASEDN_IN" \
+    -Dactivedirectory.service.mirrors.$PC_MIRROR.enabled=true \
+    -Dactivedirectory.service.mirrors.$PC_MIRROR.domaindn="$PC" \
+    -Dactivedirectory.service.mirrors.$PC_MIRROR.upndomain=@pc.gov.tw \
+    -Dactivedirectory.service.mirrors.$PC_MIRROR.pwd-landed=true \
+    -Dactivedirectory.service.mirrors.$PC_MIRROR.ldap.host=$PROXY_IN \
+    -Dactivedirectory.service.mirrors.$PC_MIRROR.ldap.port=2636 \
+    -Dactivedirectory.service.mirrors.$PC_MIRROR.ldap.username="$PC_U" \
+    -Dactivedirectory.service.mirrors.$PC_MIRROR.ldap.password="$PC_PW"
+}
+# 內網 203 回寫：新 AD 上改的密碼寫回內網主 AD；主 AD 連線改經 ldap-proxy-in，代理模擬主 AD 的 DLL 通知 interceptor-in
+run203wb() {
+  JOB_ARGS="-mirror $PC_MIRROR" run_java in ADWS203X-wb ADWS203X "$BASEDN_IN" -Dspring.ldap.host=$PROXY_IN
+}
 run205() {
   run_java ex ADWS205X ADWS205X "$BASEDN_EX" \
     -Dactivedirectory.service.transfer.enabled=true \
@@ -152,6 +196,13 @@ pipeline() {
     while IFS=$'\t' read -r u p; do inpwd "$u" "$p"; done < "$RD/pwd-after-scan"
   fi
   run_job 內網 '標記內網資料庫中已不在AD中的人員'
+  if pc_on; then
+    # 新 AD 上改的密碼先回寫主 AD（主 AD 的攔截更新 details），之後才交換到外網；再把主 AD 鏡像到新 AD
+    run203wb
+    sleep 5   # 等 ldap-proxy-in 通知 interceptor-in、details 更新
+    run206in
+    sleep 5   # 等 ldap-proxy-in 通知 interceptor-pc、鏡像密碼表更新
+  fi
   run_job 中介 '同步內網資料庫到中介(psql)'
   run_job 中介 '同步中介資料庫到外網(psql)'
   run_job 外網 '擷取外網AD資料(B01ROOT)'
@@ -180,6 +231,11 @@ dump_all() {
   ldump adsync-samba-ex-1 "ldaps://$PROXY:636" "$EX_U" "$EX_PW" "OU=MOF,$EX" "$RD/ex.ldif"
   ldump adsync-samba-mirror-1 "ldaps://$PROXY:2636" "$MI_U" "$MI_PW" "OU=MOF,$MI" "$RD/mirror.ldif"
   ldump adsync-samba-trans-1 "ldaps://$PROXY:1636" "$TR_U" "$TR_PW" "$TR_MOF" "$RD/trans.ldif"
+  if pc_on; then
+    ldump adsync-samba-pc-1 "ldaps://$PROXY_IN:2636" "$PC_U" "$PC_PW" "OU=MOF,$PC" "$RD/pc.ldif"
+    docker exec adsync-pg-in-1 psql -U inidm -d idmdb -At -F'|' -c "select mirror, samaccountname, left(coalesce(unicodepwd_hash,''),12), pwdlastset
+        from inidm.connector_space_ad_person_mirror_pwd order by 1, 2" > "$RD/db_mirror_pwd.tsv" 2>/dev/null
+  fi
   docker exec adsync-pg-in-1 psql -U inidm -d idmdb -At -F'|' -c "select cn, coalesce(extensionattribute1,''), coalesce(objectguid,''),
       case when coalesce(unicodepwd,'')='' then 0 else 1 end from inidm.connector_space_ad_person_details where placeholder='inner'" > "$RD/db_in.tsv" 2>/dev/null
   docker exec adsync-pg-ex-1 psql -U exidm -d idmdb -At -F'|' -c "select cn, coalesce(extensionattribute1,''), coalesce(objectguid,''),
@@ -200,6 +256,7 @@ do_binds() {
       ex) c=adsync-samba-ex-1; realm=ENTBCA.GOV.TW ;;
       mirror) c=adsync-samba-mirror-1; realm=MIRROR.GOV.TW ;;
       trans) c=adsync-samba-trans-1; realm=FIA.GOV.TW ;;
+      pc) c=adsync-samba-pc-1; realm=PC.GOV.TW ;;
     esac
     if [ -n "$pw" ] && docker exec -e LDAPTLS_REQCERT=never "$c" ldapwhoami -H ldaps://127.0.0.1 \
         -D "$u@$realm" -w "$pw" >/dev/null 2>&1; then got=ok; else got=fail; fi
@@ -231,4 +288,26 @@ up_interceptor_in() {
     sleep 3
   done
   echo "interceptor-in timeout"; return 1
+}
+# 內網 PC 用新 AD 的周邊：鏡像密碼表、ldap-proxy-in、interceptor-pc（samba-pc 需已啟動）
+up_pc() {
+  # pg-in 由快照還原：每次重建鏡像密碼表（正式環境為 production/sql/idm_in.ddl 最後一段）
+  docker exec adsync-pg-in-1 psql -U inidm -d idmdb -q -v ON_ERROR_STOP=1 -c "
+    create table if not exists inidm.connector_space_ad_person_mirror_pwd (
+      mirror varchar(256) not null, samaccountname varchar(256) not null, unicodepwd varchar(256),
+      unicodepwd_hash varchar(256), pwdlastset timestamptz,
+      constraint connector_space_ad_person_mirror_pwd_pk primary key (mirror, samaccountname));
+    truncate inidm.connector_space_ad_person_mirror_pwd;" || return 1
+  docker run --rm -v "$PWD/volumes:/v" docker.io/library/alpine:3.20 sh -c \
+    "mkdir -p /v/interceptor-pc && find /v/interceptor-pc -mindepth 1 -delete && chown 1000:1000 /v/interceptor-pc"
+  docker compose --profile pc up -d ldap-proxy-in > /dev/null 2>&1
+  docker compose --profile pc up -d --force-recreate interceptor-pc > /dev/null 2>&1
+  local i p code
+  for i in $(seq 1 60); do
+    p=$(docker logs adsync-ldap-proxy-in-1 2>&1 | grep -c '^listening')
+    code=$(docker exec adsync-interceptor-pc-1 curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3888/adws/status 2>/dev/null)
+    [ "$p" -ge 2 ] && [ -n "$code" ] && [ "$code" != 000 ] && { echo "ldap-proxy-in ready, interceptor-pc http $code"; return 0; }
+    sleep 3
+  done
+  echo "timeout: ldap-proxy-in listeners=$p interceptor-pc http=$code"; return 1
 }

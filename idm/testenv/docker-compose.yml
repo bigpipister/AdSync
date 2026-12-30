@@ -138,6 +138,78 @@ services:
     networks:
       net-ex: { ipv4_address: 10.22.242.41 }
 
+  # ---------- 內網 PC 用新 AD（密碼落地與回寫；profile pc：E2E_PC=1 tools/e2e/e2e.sh 才啟動）----------
+  # 使用者會直接在這台 AD 上改密碼：ADWS206X -mirror pc1 (pwd-landed) 由內網主 AD 鏡像過來，
+  # ADWS203X -mirror pc1 把這台上改的密碼回寫內網主 AD。空網域，MOF 根 OU 由測試程式建立
+  samba-pc:
+    <<: *common
+    image: adsync/samba-ad:test
+    profiles: [ pc ]
+    hostname: dc-pc
+    cap_add: [ SYS_ADMIN ]
+    environment:
+      <<: *tz
+      REALM: PC.GOV.TW
+      NETBIOS: PC
+      ADMIN_PASS: "1qaz@WSX3edc"
+      BIND_USER_DN: "CN=PCIDMAdmin,OU=AP,DC=pc,DC=gov,DC=tw"
+      BIND_USER_PASS: "1qaz@WSX3edc"
+    volumes:
+      - ./volumes/samba-pc:/var/lib/samba
+    networks:
+      net-in: { ipv4_address: 10.23.88.106 }
+
+  # 內網的 LDAPS 代理：模擬兩台內網 DC 上的 adpwdfilter.dll（程式寫入密碼後通知各自的攔截服務）
+  #   :636  → samba-in（主 AD）：203 回寫密碼後通知 interceptor-in，更新 details
+  #   :2636 → samba-pc（新 AD）：206 寫入密碼後通知 interceptor-pc，更新鏡像密碼表；同時代管 userParameters
+  ldap-proxy-in:
+    <<: *common
+    image: adsync/jenkins:lts-jdk21-corretto
+    profiles: [ pc ]
+    hostname: ldap-proxy-in
+    working_dir: /tmp
+    environment:
+      <<: *tz
+      PWD_HOOKS: "636|http://10.23.88.105:3888/adws/|CN=B01IDMAdmin2,OU=AP,DC=intbca,DC=gov,DC=tw|1qaz@WSX;2636|http://10.23.88.106:3888/adws/|CN=PCIDMAdmin,OU=AP,DC=pc,DC=gov,DC=tw|1qaz@WSX3edc"
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        lib=$$(jar tf /app/cht-activedirectory-sync-connector-1.0.jar | grep 'BOOT-INF/lib/unboundid-ldapsdk')
+        jar xf /app/cht-activedirectory-sync-connector-1.0.jar "$$lib"
+        keytool -genkeypair -alias proxy -keyalg RSA -dname CN=ldap-proxy-in -validity 3650 \
+          -storetype PKCS12 -keystore /tmp/proxy.p12 -storepass changeit >/dev/null 2>&1
+        exec java -Xmx256m -cp "/tmp/$$lib" /proxy/LdapStripProxy.java /tmp/proxy.p12 changeit \
+          636=10.23.88.105:636 2636=10.23.88.106:636
+    volumes:
+      - ./tools/ldap-proxy:/proxy:ro
+      - ./app/activedirectory_sync:/app:ro
+    networks:
+      net-in: { ipv4_address: 10.23.88.41 }
+
+  # 新 AD 的 DC 上的密碼攔截服務：鏡像模式（server.mirrorName），密碼寫入 pg-in 的鏡像密碼表，不動 details
+  # 正式環境由該 DC 的 DLL 觸發；測試由 ldap-proxy-in（程式寫入）或 curl（模擬使用者在 PC 改密碼）觸發
+  interceptor-pc:
+    <<: *common
+    image: adsync/jenkins:lts-jdk21-corretto
+    profiles: [ pc ]
+    depends_on: [ samba-pc, pg-in ]
+    network_mode: "service:samba-pc"
+    user: "1000:1000"
+    working_dir: /data
+    entrypoint: [ "java", "-Xmx256m", "-jar", "/app/cht-activedirectory-intercept-service-1.0.jar",
+                  "--server.logRegion=inner",
+                  "--server.mirrorName=pc1",
+                  "--server.address=0.0.0.0",
+                  "--log.datasource.jdbc-url=jdbc:postgresql://10.23.88.98:5432/idmdb",
+                  "--web.datasource.jdbc-url=jdbc:postgresql://10.23.88.98:5432/idmdb",
+                  "--h2.datasource.jdbc-url=jdbc:h2:file:/data/h2",
+                  "--kms.client.jceks.name=/app/adws.jceks",
+                  "--kms.client.jceks.filter-path=/app/adws.jceks" ]
+    volumes:
+      - ./app/interceptor:/app:ro
+      - ./volumes/interceptor-pc:/data
+
   # 外網 DC 上的密碼攔截服務（logRegion=external，回寫 pg-ex 的 details placeholder=external）
   # 正式環境由外網 DC 的 DLL 觸發；測試環境由 ldap-proxy 代為觸發，故與 ldap-proxy 共用網路命名空間
   # 代理重建後此容器也要重建（docker compose --profile proxy up -d --force-recreate interceptor-ex）
@@ -223,6 +295,8 @@ services:
     working_dir: /data
     entrypoint: [ "java", "-Xmx256m", "-jar", "/app/cht-activedirectory-intercept-service-1.0.jar",
                   "--server.logRegion=inner",
+                  # 正式環境只聽 127.0.0.1；測試時 ldap-proxy-in 在另一個容器，需從內網網段連入
+                  "--server.address=0.0.0.0",
                   "--log.datasource.jdbc-url=jdbc:postgresql://10.23.88.98:5432/idmdb",
                   "--web.datasource.jdbc-url=jdbc:postgresql://10.23.88.98:5432/idmdb",
                   "--h2.datasource.jdbc-url=jdbc:h2:file:/data/h2",

@@ -14,6 +14,35 @@
 
 net-in / net-ex 為 internal 網路：互不相通也不能連外。
 
+另有依測試啟動的服務（compose profile）：外網的 `samba-trans`（205 匯整）、`samba-mirror`（206 鏡像）、
+`ldap-proxy` / `interceptor-ex`；內網 PC 用新 AD 的 `samba-pc`（10.23.88.106）、`ldap-proxy-in`（10.23.88.41）、
+`interceptor-pc`（鏡像模式，與 samba-pc 共用網路）。
+
+## 端到端測試
+
+```bash
+tools/e2e/e2e.sh                 # 內網每輪做一種異動，驗證外網 AD、鏡像 AD (206)、匯整 AD (205)
+tools/e2e/e2e.sh --list          # 列出情境
+E2E_PC=1 tools/e2e/e2e.sh        # 加測內網 PC 用新 AD：密碼落地 (206 pwd-landed) 與回寫 (203 -mirror)
+E2E_PC=1 ONLY="pc-ou pc-grp pc-add pc-settle pc-idle pc-pwd-main pc-idle-main pc-pwd-pc pc-idle-pc" tools/e2e/e2e.sh
+                                 # 只跑新 AD 的情境（仍會先跑初始同步）
+```
+
+`E2E_PC=1` 時每輪在內網多跑兩個 job（順序：內網 201 → 204 標記 → **203 回寫** → **206 到新 AD** → 中介 → 外網…），
+並在原有情境之後加跑 `pc-*` 情境：
+
+| 情境 | 驗證 |
+|---|---|
+| `pc-add` | 新帳號當輪建立在新 AD，內網主 AD、新 AD、外網都能以同一組密碼登入 |
+| `pc-pwd-main` | 主 AD 改密碼 → 206 寫入新 AD，五台 AD 都能以新密碼登入 |
+| `pc-pwd-pc` | 新 AD 改密碼 → 203 回寫主 AD → 同步到外網，五台 AD 都能以新密碼登入 |
+| `pc-pwd-both` | 主 AD 先改、新 AD 後改 → 以較新的為準 |
+| `pc-idle*` | 每次改密碼後接一輪無異動：不應有任何操作（程式寫入觸發的攔截不會造成每輪重寫） |
+| `pc-del` | 刪除帳號當輪就從新 AD 刪除 |
+
+Samba 沒有 Windows 的 password filter，由 `ldap-proxy-in` 代為模擬：程式經 `:636` 寫入主 AD 的密碼通知 `interceptor-in`，
+經 `:2636` 寫入新 AD 的密碼通知 `interceptor-pc`；使用者在 PC 上改密碼則由測試程式改 samba-pc 的密碼後直接 POST 給 `interceptor-pc`。
+
 ## 部署到新主機（seed / app 不進 git）
 
 目前放在 188:13322（WSL，內網 192.168.50.17）的 `~/AdSync`（2026-11-26 由 11322 搬來，11322 已清除）。要在別台重建時，從本機把下列檔案放到對應位置後再 `./adsync.sh init`：

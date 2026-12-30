@@ -10,6 +10,8 @@
 //   PWD_HOOK_PORT=636  PWD_HOOK_URL=http://127.0.0.1:3888/adws/  PWD_HOOK_BIND_DN=...  PWD_HOOK_BIND_PW=...
 //   經該埠成功寫入 unicodePwd（新增帳號或改/重設密碼）後，與 adpwdfilter.dll 相同 POST
 //   {"name":sAMAccountName,"password":新密碼} 給攔截服務；sAMAccountName 以 bind 帳號回查（cn 不一定等於 sAMAccountName）
+//   多個埠各自對應不同攔截服務時改用 PWD_HOOKS（以 ; 分隔多組，每組 埠|URL|bind DN|bind 密碼）：
+//   PWD_HOOKS=636|http://10.23.88.105:3888/adws/|CN=...|密碼;2636|http://10.23.88.106:3888/adws/|CN=...|密碼
 import com.unboundid.ldap.listener.*;
 import com.unboundid.ldap.protocol.*;
 import com.unboundid.ldap.sdk.*;
@@ -36,16 +38,24 @@ public class LdapStripProxy {
 
         SSLUtil serverSsl = new SSLUtil(new KeyStoreKeyManager(args[0], args[1].toCharArray(), "PKCS12", null), null);
         SSLUtil clientSsl = new SSLUtil(new TrustAllTrustManager());
-        String hookPort = System.getenv("PWD_HOOK_PORT");
+        // 埠 → {URL, bind DN, bind 密碼}
+        Map<String, String[]> hooks = new HashMap<>();
+        if (System.getenv("PWD_HOOK_PORT") != null)
+            hooks.put(System.getenv("PWD_HOOK_PORT").trim(), new String[] { System.getenv("PWD_HOOK_URL"),
+                    System.getenv("PWD_HOOK_BIND_DN"), System.getenv("PWD_HOOK_BIND_PW") });
+        for (String h : System.getenv().getOrDefault("PWD_HOOKS", "").split(";")) {
+            String[] f = h.trim().split("\\|", 4);
+            if (f.length == 4) hooks.put(f[0].trim(), new String[] { f[1].trim(), f[2].trim(), f[3] });
+        }
 
         for (int i = 2; i < args.length; i++) {
             String[] p = args[i].split("[=:]");
             int port = Integer.parseInt(p[0]);
             ServerSet backend = new SingleServerSet(p[1], Integer.parseInt(p[2]), clientSsl.createSSLSocketFactory());
             Store store = new Store(p[1] + ":" + p[2]);   // 每個後端各自一份代管值
-            if (p[0].equals(hookPort))
-                store.hook = new PwdHook(store.name, backend, System.getenv("PWD_HOOK_URL"),
-                        System.getenv("PWD_HOOK_BIND_DN"), System.getenv("PWD_HOOK_BIND_PW"));
+            String[] hook = hooks.get(p[0]);
+            if (hook != null)
+                store.hook = new PwdHook(store.name, backend, hook[0], hook[1], hook[2]);
             LDAPListenerConfig cfg = new LDAPListenerConfig(port,
                     new StripHandler(new ProxyRequestHandler(backend), null, store));
             cfg.setServerSocketFactory(serverSsl.createSSLServerSocketFactory());

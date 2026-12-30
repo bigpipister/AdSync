@@ -260,3 +260,60 @@ s_grp-del()        { desc "刪除群組（外網、鏡像保留）"; key B01Z000
 s_ou-del-child1()  { desc "刪除 OU（外網、鏡像保留）"; key B01Z001; indelete "$ZA1"; present ou "$ZA1"; }
 s_ou-del-child2()  { desc "刪除 OU（外網、鏡像保留）"; key B01Z002; indelete "$ZA2"; present ou "$ZA2"; }
 s_ou-del()         { desc "刪除 OU（外網、鏡像保留）"; key B01Z000; indelete "$ZA"; present ou "$ZA"; }
+
+# ======================================================================================================
+# 內網 PC 用新 AD（E2E_PC=1 才執行，接在上面的情境之後）：密碼落地與回寫
+#   主 AD (samba-in) 的密碼記在 details、新 AD (samba-pc) 的密碼記在 connector_space_ad_person_mirror_pwd，以 hash 比對：
+#   details 較新 → 內網 206 寫入新 AD；鏡像密碼表較新 → 內網 203 -mirror 回寫主 AD → 主 AD 的攔截更新 details → 照原流程到外網
+# 每次改密碼後都接一輪「無異動」：不應有任何操作，驗證程式寫入觸發的攔截不會造成每輪重寫
+# 既定行為：
+#   新帳號：內網 206 的來源是內網 details，當輪就建立在新 AD（外網鏡像仍晚一輪）
+#   刪除帳號：內網 204 標記 -1 後，內網 206 當輪就從新 AD 刪除（外網仍是先停用、下一輪刪除）
+#   鏡像密碼表的資料列不會隨帳號刪除而清掉（203 回寫時略過已標記刪除的帳號）
+ZP="OU=B01Z900,$B01"; GP="CN=B01Z900,$ZP"
+P9=NBZ0009; P9DN="CN=$P9,$ZP"
+DEPT9='B01Z900新AD測試股'
+ALLADS='in pc ex mirror trans'
+
+PC_SCENARIOS=(
+  pc-ou pc-grp
+  pc-add pc-settle pc-idle
+  pc-pwd-main pc-idle-main
+  pc-pwd-pc pc-idle-pc
+  pc-pwd-both pc-idle-both
+  pc-del pc-del-settle pc-grp-del pc-ou-del pc-idle-final
+)
+
+s_pc-ou()  { desc "[新AD] 新增 OU"; key B01Z900; mkou "$ZP" "$DEPT9"; present ou "$ZP" 'ex mirror pc'; }
+s_pc-grp() { desc "[新AD] 新增群組（並加入上層群組 B01）"; key B01Z900 B01; mkgroup B01Z900 "$ZP" "$DEPT9" "$GB01"
+             present group B01Z900 'ex mirror pc'; }
+s_pc-add() {
+  desc "[新AD] 新增帳號：內網 206 當輪建立在新 AD，密碼與主 AD 相同"; key $P9 B01Z900
+  mkperson $P9 "$ZP" '測試九' "$DEPT9" "$GP"; pwd_after_scan $P9 'E2e#Pc00001'
+  present person $P9 'pc ex trans'; chkp $P9 memberOf "$GP" 'pc ex'; bindchk $P9 'in pc ex trans'
+}
+s_pc-settle() { desc "[新AD] 無異動（上一輪的帳號外網鏡像建立）"; late_mirror $P9; bindchk $P9 'in pc'; }
+s_pc-idle()   { desc "[新AD] 無異動：新帳號建立後不應再有任何操作"; }
+s_pc-pwd-main() {
+  desc "[新AD] 主 AD 改密碼（YBD／SSO 端）：206 寫入新 AD，各台都能以新密碼登入"; key $P9
+  inpwd $P9 'E2e#Pc00002'; bindchk $P9 "$ALLADS"
+}
+s_pc-idle-main() { desc "[新AD] 無異動：206 寫入新 AD 觸發的攔截不應造成重寫"; }
+s_pc-pwd-pc() {
+  desc "[新AD] 在新 AD 改密碼（PC 端）：203 回寫主 AD，再同步到外網，各台都能以新密碼登入"; key $P9
+  pcpwd $P9 'E2e#Pc00003'; bindchk $P9 "$ALLADS"
+}
+s_pc-idle-pc() { desc "[新AD] 無異動：203 回寫主 AD 觸發的攔截不應造成重寫"; }
+s_pc-pwd-both() {
+  desc "[新AD] 主 AD 先改、新 AD 後改：以較新的（新 AD）為準"; key $P9
+  inpwd $P9 'E2e#Pc00004'; sleep 3; pcpwd $P9 'E2e#Pc00005'; bindchk $P9 "$ALLADS"
+}
+s_pc-idle-both() { desc "[新AD] 無異動：兩邊都改過之後不應再有任何操作"; }
+s_pc-del() {
+  desc "[新AD] 刪除帳號：新 AD 當輪刪除（外網、鏡像先停用，下一輪刪除）"; key $P9 B01Z900
+  pdel $P9 "$P9DN"; absent person $P9 pc
+}
+s_pc-del-settle() { desc "[新AD] 無異動（上一輪的帳號外網、鏡像刪除）"; late_delete $P9; }
+s_pc-grp-del()    { desc "[新AD] 刪除群組（外網、鏡像保留）"; key B01Z900 B01; indelete "$GP"; present group B01Z900; }
+s_pc-ou-del()     { desc "[新AD] 刪除 OU（外網、鏡像保留）"; key B01Z900; indelete "$ZP"; present ou "$ZP"; }
+s_pc-idle-final() { desc "[新AD] 全部情境後無異動：各 job 不應有任何操作"; }

@@ -5,16 +5,19 @@
 #   E2E_JAR=jars/new/x.jar               測試前換 sync jar（預設用目前部署的）
 #   RUN=results/e2e/<目錄> FROM=<情境>   不重建環境，接著某次執行從指定情境繼續跑
 #   ONLY="p1-title p1-sn"                只跑指定情境（仍會先跑初始同步，除非有 RUN）
+#   E2E_PC=1                             加測內網 PC 用新 AD（samba-pc）：每輪多跑內網 203 回寫、內網 206，
+#                                        並在原有情境之後加跑 pc-* 情境（密碼落地與回寫）
 # 每輪：內網 201(B01ROOT/BELROOT) → 內網 204 標記 → psql 到外網 → 外網 201 → 202 → 203 → 204
 #       → psql 回內網 → 外網重新掃描 → 206 → 205 → 傾印各台 AD 與 DB → check.py
 # 結果：$RUN/<序號>-<情境>/report.txt，總表 $RUN/summary.txt
 cd "$(dirname "$0")/../.."
 . tools/e2e/lib.sh
 . tools/e2e/scenarios.sh
+pc_on && SCENARIOS+=("${PC_SCENARIOS[@]}")
 
 if [ "${1:-}" = --list ]; then
   # 只取說明：把會改 AD 的動作換成空函式
-  inldif() { cat >/dev/null; }; inldb() { cat >/dev/null; }; intool() { :; }; inpwd() { :; }
+  inldif() { cat >/dev/null; }; inldb() { cat >/dev/null; }; intool() { :; }; inpwd() { :; }; pcpwd() { :; }
   exclude_add() { :; }; exclude_del() { :; }
   for s in "${SCENARIOS[@]}"; do
     RD=$(mktemp -d); "s_$s" >/dev/null 2>&1
@@ -37,6 +40,13 @@ setup() {
   docker compose --profile proxy rm -sf interceptor-ex ldap-proxy >/dev/null 2>&1
   tools/up-proxy.sh || return 1
   up_interceptor_in || return 1
+  if pc_on; then
+    log "reset 內網 PC 用新 AD (samba-pc)"
+    docker compose --profile pc rm -sf interceptor-pc ldap-proxy-in >/dev/null 2>&1
+    reset_samba samba-pc "OU=MOF,$PC"
+    wait_ldap adsync-samba-pc-1 "$PC_U" "$PC_PW" || return 1
+    up_pc || return 1
+  fi
   [ -n "${E2E_JAR:-}" ] && ./adsync.sh deploy-jar "$E2E_JAR"
   log "jar $(md5sum $APPDIR/cht-activedirectory-sync-connector-1.0.jar | cut -c1-12)"
 }

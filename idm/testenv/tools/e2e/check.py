@@ -10,7 +10,7 @@
   排除清單 (-2) 的帳號不比對；初始資料本來就有的差異以基準輪扣除，只看「本輪新增」的差異
 
 情境檢查
-  expects.txt   <ex|mirror|trans|in> <ou|group|person> <key> <屬性|@present|@absent> [值]
+  expects.txt   <ex|mirror|trans|in|pc> <ou|group|person> <key> <屬性|@present|@absent> [值]
   binds.txt     <ad> <帳號> <ok|fail> <預期 ok|fail>     （e2e.sh 先實際 bind 再寫入）
   keys.txt      本輪異動的物件名稱：job log 中 (Dryrun : false) 的操作不屬於這些物件 → 多餘操作
   jobs.txt      <job>\t<exit>\t<log>：exit 非 0 或出現基準輪沒有的 ERROR → 失敗
@@ -22,9 +22,11 @@ import os
 import re
 import sys
 
+# pc：內網 PC 用新 AD（E2E_PC=1 才有傾印，僅供情境預期與登入驗證使用，不做整體一致性比對）
 DOM = {'in': 'dc=intbca,dc=gov,dc=tw', 'ex': 'dc=entbca,dc=gov,dc=tw',
-       'mirror': 'dc=mirror,dc=gov,dc=tw', 'trans': 'dc=fia,dc=gov,dc=tw'}
-UPN = {'in': '@intbca.gov.tw', 'ex': '@entbca.gov.tw', 'mirror': '@mirror.gov.tw', 'trans': '@fia.gov.tw'}
+       'mirror': 'dc=mirror,dc=gov,dc=tw', 'trans': 'dc=fia,dc=gov,dc=tw', 'pc': 'dc=pc,dc=gov,dc=tw'}
+UPN = {'in': '@intbca.gov.tw', 'ex': '@entbca.gov.tw', 'mirror': '@mirror.gov.tw', 'trans': '@fia.gov.tw',
+       'pc': '@pc.gov.tw'}
 MOF_IN = 'ou=mof,' + DOM['in']
 TRANS_MOF = 'ou=ahbde,' + DOM['trans']
 
@@ -231,7 +233,7 @@ def main():
     base = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] != '-' else None
     j = lambda *p: os.path.join(rd, *p)
 
-    ad = {s: load_ad(j('%s.ldif' % s), s) for s in ('in', 'ex', 'mirror', 'trans')}
+    ad = {s: load_ad(j('%s.ldif' % s), s) for s in ('in', 'ex', 'mirror', 'trans', 'pc')}
     # 內網 DB（placeholder=inner）、外網 external_details、外網 details（placeholder=external）
     db_in = read_tsv(j('db_in.tsv'), ['cn', 'ext1', 'guid', 'pwd'])
     db_ext = read_tsv(j('db_ext.tsv'), ['cn', 'ext1', 'guid', 'pwd', 'dn'])
