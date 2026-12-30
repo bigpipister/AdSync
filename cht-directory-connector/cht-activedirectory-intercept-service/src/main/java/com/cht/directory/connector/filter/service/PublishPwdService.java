@@ -4,6 +4,9 @@ import com.cht.directory.connector.filter.log.entity.AuditLogs;
 import com.cht.directory.connector.filter.log.repository.AuditLogsRepository;
 import com.cht.directory.connector.filter.log.entity.ConnectorSpaceAdPersonDetails;
 import com.cht.directory.connector.filter.log.repository.ConnectorSpaceAdPersonDetailsRepository;
+import com.cht.directory.connector.filter.log.entity.ConnectorSpaceAdPersonMirrorPwd;
+import com.cht.directory.connector.filter.log.entity.ConnectorSpaceAdPersonMirrorPwdId;
+import com.cht.directory.connector.filter.log.repository.ConnectorSpaceAdPersonMirrorPwdRepository;
 import com.cht.directory.connector.security.KmsClientService;
 import com.cht.org.jose4j.jwk.JsonWebKey;
 import com.cht.directory.connector.filter.h2.entity.Users;
@@ -31,6 +34,12 @@ public class PublishPwdService {
     @Value("${server.logRegion:inner}")
     private String region;
 
+    // 這台 DC 是鏡像 AD 時設定鏡像名稱 (與 sync-connector 的 activedirectory.service.mirrors.<名稱>、-mirror 相同)：
+    // 攔截到的密碼改寫入 connector_space_ad_person_mirror_pwd，不寫 connector_space_ad_person_details
+    // (details 的密碼代表主 AD，各記各的才能以 hash 比對出哪一台落後)。未設定 = 主 AD，行為不變
+    @Value("${server.mirrorName:}")
+    private String mirrorName;
+
     // 加密用 jceks 路徑；未設定時沿用 Windows DC 上的預設路徑（容器/Linux 測試環境請以設定覆蓋）
     private static final String DEFAULT_FILTER_JCEKS_PATH = "C:\\AdPwdSync\\adws.jceks";
 
@@ -42,6 +51,9 @@ public class PublishPwdService {
 
     @Autowired
     ConnectorSpaceAdPersonDetailsRepository connectorSpaceAdPersonDetailsRepository;
+
+    @Autowired
+    ConnectorSpaceAdPersonMirrorPwdRepository connectorSpaceAdPersonMirrorPwdRepository;
 
     @Autowired
     UsersRepository usersRepository;
@@ -90,7 +102,8 @@ public class PublishPwdService {
                 auditLog.setCategory("PasswordManagement");
                 auditLog.setActivitydisplayname("User password filter");
                 auditLog.setActivitydatetime(new Timestamp(new Date().getTime()));
-                auditLog.setCorrelationid("password filter");
+                // 鏡像 AD 的攔截以鏡像名稱標示，檢測信的「同步目標」欄依此顯示
+                auditLog.setCorrelationid(isMirror() ? mirrorName() : "password filter");
                 auditLog.setInitiatedby("password filter");
                 auditLog.setLoggedbyservice("ad-pwd-filter");
                 auditLog.setResultcode(999);
@@ -101,12 +114,29 @@ public class PublishPwdService {
                         connectorSpaceAdPersonDetailsRepository.findBySamaccountnameAndPlaceholder(message.get("user_name"), region);
                 // 有找到符合的sAMAccountName才進行密碼變更
                 if (ConnectorSpaceAdPersonDetailsOptional.isPresent()) {
-                    // 更新密碼與最後的密碼變更時間
-                    ConnectorSpaceAdPersonDetails personDetail = ConnectorSpaceAdPersonDetailsOptional.get();
-                    personDetail.setUnicodepwd(encryptedPwd);
-                    personDetail.setUnicodepwdHash(hashPwd);
-                    personDetail.setPwdlastset(new Timestamp(new Date().getTime()));
-                    connectorSpaceAdPersonDetailsRepository.save(personDetail);
+                    if (isMirror()) {
+                        // 鏡像 AD：密碼與變更時間記在鏡像密碼表 (沒有就新增)，不動 details
+                        // 帳號需已存在於 details (上面的檢查)，避免把非同步範圍帳號的密碼存進資料庫
+                        ConnectorSpaceAdPersonMirrorPwdId mirrorPwdId = new ConnectorSpaceAdPersonMirrorPwdId();
+                        mirrorPwdId.setMirror(mirrorName());
+                        mirrorPwdId.setSamaccountname(message.get("user_name"));
+
+                        ConnectorSpaceAdPersonMirrorPwd mirrorPwd = connectorSpaceAdPersonMirrorPwdRepository
+                                .findById(mirrorPwdId).orElseGet(ConnectorSpaceAdPersonMirrorPwd::new);
+                        mirrorPwd.setMirror(mirrorName());
+                        mirrorPwd.setSamaccountname(message.get("user_name"));
+                        mirrorPwd.setUnicodepwd(encryptedPwd);
+                        mirrorPwd.setUnicodepwdHash(hashPwd);
+                        mirrorPwd.setPwdlastset(new Timestamp(new Date().getTime()));
+                        connectorSpaceAdPersonMirrorPwdRepository.save(mirrorPwd);
+                    } else {
+                        // 更新密碼與最後的密碼變更時間
+                        ConnectorSpaceAdPersonDetails personDetail = ConnectorSpaceAdPersonDetailsOptional.get();
+                        personDetail.setUnicodepwd(encryptedPwd);
+                        personDetail.setUnicodepwdHash(hashPwd);
+                        personDetail.setPwdlastset(new Timestamp(new Date().getTime()));
+                        connectorSpaceAdPersonDetailsRepository.save(personDetail);
+                    }
                     log.info("update cn: " + message.get("user_name") + " password successful");
 
                     // 補上成功資訊
@@ -169,6 +199,15 @@ public class PublishPwdService {
             usersRepository.save(users);
         }
 
+    }
+
+    private boolean isMirror() {
+        return mirrorName != null && !mirrorName.isBlank();
+    }
+
+    // 鏡像名稱一律小寫 (sync-connector 的 -mirror 也會轉小寫)
+    private String mirrorName() {
+        return mirrorName.trim().toLowerCase();
     }
 
     public void retry() {

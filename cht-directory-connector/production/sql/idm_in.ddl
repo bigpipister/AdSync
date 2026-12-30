@@ -267,3 +267,21 @@ CREATE TABLE inidm.event_logs (
     exceptionhash text NULL,
     CONSTRAINT event_logs_pk PRIMARY KEY (region, jobname, dn, exceptionhash)
 );
+
+
+-- inidm.connector_space_ad_person_mirror_pwd definition
+-- 鏡像 AD 上攔截到的密碼 (ADWS206X 密碼落地、ADWS203X 內網回寫用)，不經中介交換
+-- 只有「有裝 password filter 的鏡像 AD」的場域需要建立
+
+-- Drop table
+
+-- DROP TABLE inidm.connector_space_ad_person_mirror_pwd;
+
+CREATE TABLE inidm.connector_space_ad_person_mirror_pwd (
+    mirror varchar(256) NOT NULL,
+    samaccountname varchar(256) NOT NULL,
+    unicodepwd varchar(256) NULL,
+    unicodepwd_hash varchar(256) NULL,
+    pwdlastset timestamptz NULL,
+    CONSTRAINT connector_space_ad_person_mirror_pwd_pk PRIMARY KEY (mirror, samaccountname)
+);

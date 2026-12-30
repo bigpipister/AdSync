@@ -12,7 +12,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
@@ -34,9 +33,11 @@ import com.cht.directory.connector.sync.support.TargetDirectorySupport;
 import com.cht.directory.domain.ConnectorSpaceAdGroupDetails;
 import com.cht.directory.domain.ConnectorSpaceAdOrganizationalUnitDetails;
 import com.cht.directory.domain.ConnectorSpaceAdPersonDetails;
+import com.cht.directory.domain.ConnectorSpaceAdPersonMirrorPwd;
 import com.cht.directory.repository.ConnectorSpaceAdGroupDetailsRepository;
 import com.cht.directory.repository.ConnectorSpaceAdOrganizationalUnitDetailsRepository;
 import com.cht.directory.repository.ConnectorSpaceAdPersonDetailsRepository;
+import com.cht.directory.repository.ConnectorSpaceAdPersonMirrorPwdRepository;
 import com.unboundid.ldap.sdk.DN;
 import com.unboundid.ldap.sdk.LDAPConnectionPool;
 import com.unboundid.ldap.sdk.LDAPResult;
@@ -71,9 +72,6 @@ public class ActiveDirectoryMirrorService {
     private static final String JOB_DESC = "鏡像AD同步";
     // 鏡像設定位置：activedirectory.service.mirrors.<名稱>
     private static final String CONFIG_PREFIX = "activedirectory.service.mirrors";
-    // 鏡像名稱會寫入 status_logs / event_logs 的 jobname 與 audit_logs 的 correlationid，限制可用字元
-    // (小寫英數字與 -，同時也是設定檔 key 可用的字元；-mirror 帶大寫時轉為小寫)
-    private static final Pattern MIRROR_NAME_PATTERN = Pattern.compile("[a-z0-9][a-z0-9-]{0,31}");
 
     // 已標記刪除
     private static final String OBJECTGUID_DELETED = "-1";
@@ -121,6 +119,9 @@ public class ActiveDirectoryMirrorService {
 
     @Autowired
     private ConnectorSpaceAdPersonDetailsRepository connectorSpaceAdPersonDetailsRepository;
+
+    @Autowired
+    private ConnectorSpaceAdPersonMirrorPwdRepository connectorSpaceAdPersonMirrorPwdRepository;
 
     @Autowired
     private StatusLogsService statusLogsService;
@@ -240,10 +241,10 @@ public class ActiveDirectoryMirrorService {
      */
     private void resolveJobName() {
 
-        mirrorName = StringUtils.lowerCase(StringUtils.trimToNull(serviceParameters.getMirror()));
+        mirrorName = TargetDirectorySupport.normalizeMirrorName(serviceParameters.getMirror());
         mirrorProperties = null;
 
-        if (null != mirrorName && MIRROR_NAME_PATTERN.matcher(mirrorName).matches()) {
+        if (TargetDirectorySupport.isValidMirrorName(mirrorName)) {
 
             jobName = JOB_NAME + "-" + mirrorName;
             jobDesc = JOB_DESC + "(" + mirrorName + ")";
@@ -265,7 +266,7 @@ public class ActiveDirectoryMirrorService {
         if (null == mirrorName)
             throw new IllegalStateException("-mirror <name> is required, name of " + CONFIG_PREFIX + ".<name>");
 
-        if (!MIRROR_NAME_PATTERN.matcher(mirrorName).matches())
+        if (!TargetDirectorySupport.isValidMirrorName(mirrorName))
             throw new IllegalStateException("-mirror <" + mirrorName
                     + "> is invalid, only letters, digits and '-' are allowed (max 32)");
 
@@ -639,6 +640,9 @@ public class ActiveDirectoryMirrorService {
                 .getSearchEntries());
         log.info("Mirror ActiveDirectory person size: {}", targetPersons.size());
 
+        // 密碼落地：鏡像 AD 上攔截到的密碼 (key: sAMAccountName 小寫)，未啟用為 null
+        Map<String, ConnectorSpaceAdPersonMirrorPwd> landedPwds = loadLandedPasswords();
+
         for (SourcePerson sourcePerson : source.persons) {
 
             ConnectorSpaceAdPersonDetails details = sourcePerson.details();
@@ -702,13 +706,56 @@ public class ActiveDirectoryMirrorService {
                     }
                 }
 
-                if (targetDirectorySupport.isPasswordChanged(details, target, mirrorProperties.getPwdBufferMinutes()))
+                if (isPasswordToWrite(details, target, landedPwds))
                     changePassword(mirrorAdService, details, currentDn, targetDirectorySupport.getPwdLastSet(target));
             } catch (Exception ex) {
 
                 recordError(dn, ex);
             }
         }
+    }
+
+    /**
+     * 密碼落地 (pwd-landed) 時，讀取這台鏡像 AD 上攔截到的密碼
+     */
+    private Map<String, ConnectorSpaceAdPersonMirrorPwd> loadLandedPasswords() {
+
+        if (!mirrorProperties.isPwdLanded())
+            return null;
+
+        Map<String, ConnectorSpaceAdPersonMirrorPwd> landedPwds = new HashMap<>();
+
+        for (ConnectorSpaceAdPersonMirrorPwd landed : connectorSpaceAdPersonMirrorPwdRepository
+                .findAllByMirror(mirrorName)) {
+            if (StringUtils.isNotBlank(landed.getSamaccountname()))
+                landedPwds.put(landed.getSamaccountname().toLowerCase(), landed);
+        }
+
+        log.info("Mirror landed password size: {}", landedPwds.size());
+
+        return landedPwds;
+    }
+
+    /**
+     * 是否要把來源 (details) 的密碼寫入鏡像 AD。
+     * <ul>
+     * <li>未落地：來源 pwdlastset 比鏡像 AD 的 pwdLastSet 新即寫入</li>
+     * <li>已落地：再加上 hash 比對，鏡像 AD 上攔截到的密碼與來源相同、或鏡像 AD 上的比較新 (使用者在鏡像 AD 改密碼，
+     * 由 ADWS203X 回寫主 AD) 時不寫入。仍保留時間條件：寫入後鏡像 AD 的 pwdLastSet 已較新，
+     * 即使 interceptor 暫時沒有回寫落地資料也不會每輪重寫</li>
+     * </ul>
+     */
+    private boolean isPasswordToWrite(ConnectorSpaceAdPersonDetails details, SearchResultEntry target,
+            Map<String, ConnectorSpaceAdPersonMirrorPwd> landedPwds) {
+
+        if (!targetDirectorySupport.isPasswordChanged(details, target, mirrorProperties.getPwdBufferMinutes()))
+            return false;
+
+        if (null == landedPwds)
+            return true;
+
+        return TargetDirectorySupport.isMirrorPasswordBehind(details,
+                landedPwds.get(StringUtils.lowerCase(details.getSamaccountname())));
     }
 
     private void addPerson(ActiveDirectoryService mirrorAdService, ConnectorSpaceAdPersonDetails details, String dn,

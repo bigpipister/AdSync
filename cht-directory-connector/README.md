@@ -38,6 +38,7 @@ pwd
 ```
 (1) command
 - basedn (service params)(default:mofdn)
+- mirror (service params)(內網用：把鏡像 <名稱> 上攔截到的密碼回寫主 AD；外網不需要)
 - dryrun (service params)
 (2) profile
 - mofdn
@@ -52,6 +53,7 @@ mirror (ADWS206X)
 - dryrun (service params)
 (2) profile
 - mirrors.<名稱> (可多組，一個 job 同步一台)
+- mirrors.<名稱>.pwd-landed (鏡像 AD 的密碼是否落地，使用者會在鏡像 AD 上改密碼時為 true)
 - removeuser.enabled / removeuser.maxlimit
 (3) log
 - status_logs / event_logs 的 jobname：mirror-<名稱>

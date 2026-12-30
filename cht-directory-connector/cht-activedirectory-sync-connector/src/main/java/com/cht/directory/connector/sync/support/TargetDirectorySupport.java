@@ -4,6 +4,7 @@ import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.regex.Pattern;
 
 import javax.net.SocketFactory;
 
@@ -19,6 +20,7 @@ import com.cht.directory.connector.service.utils.DateTimeUtils;
 import com.cht.directory.connector.sync.config.TargetLdapProperties;
 import com.cht.directory.connector.type.AuditLogsCategoryType;
 import com.cht.directory.domain.ConnectorSpaceAdPersonDetails;
+import com.cht.directory.domain.ConnectorSpaceAdPersonMirrorPwd;
 import com.unboundid.ldap.sdk.FailoverServerSet;
 import com.unboundid.ldap.sdk.LDAPConnection;
 import com.unboundid.ldap.sdk.LDAPConnectionOptions;
@@ -56,8 +58,59 @@ public class TargetDirectorySupport {
             "extensionAttribute12", "extensionAttribute13", "extensionAttribute14", "extensionAttribute15",
             "displayName", "userAccountControl", "userParameters", "pager" };
 
+    // 鏡像名稱會寫入 status_logs / event_logs 的 jobname 與 audit_logs 的 correlationid，限制可用字元
+    // (小寫英數字與 -，同時也是設定檔 key 可用的字元)
+    private static final Pattern MIRROR_NAME_PATTERN = Pattern.compile("[a-z0-9][a-z0-9-]{0,31}");
+
     @Autowired
     private AutowireCapableBeanFactory beanFactory;
+
+    /** -mirror 參數轉為鏡像名稱：去空白、轉小寫，未指定回傳 null */
+    public static String normalizeMirrorName(String name) {
+
+        return StringUtils.lowerCase(StringUtils.trimToNull(name));
+    }
+
+    public static boolean isValidMirrorName(String name) {
+
+        return null != name && MIRROR_NAME_PATTERN.matcher(name).matches();
+    }
+
+    /**
+     * 密碼落地比對 (ADWS206X)：鏡像 AD 的密碼是否落後於主 AD (details)。
+     * 鏡像 AD 尚未攔截到這個帳號的密碼時視為落後，由呼叫端再以密碼變更時間確認 ({@link #isPasswordChanged})。
+     * 兩邊時間相同時以主 AD 為準。
+     */
+    public static boolean isMirrorPasswordBehind(ConnectorSpaceAdPersonDetails source,
+            ConnectorSpaceAdPersonMirrorPwd landed) {
+
+        if (StringUtils.isBlank(source.getUnicodepwd()) || null == source.getPwdlastset())
+            return false;
+
+        if (null == landed || StringUtils.isBlank(landed.getUnicodepwdHash()))
+            return true;
+
+        if (StringUtils.equalsIgnoreCase(source.getUnicodepwdHash(), landed.getUnicodepwdHash()))
+            return false;
+
+        return null == landed.getPwdlastset() || !landed.getPwdlastset().after(source.getPwdlastset());
+    }
+
+    /**
+     * 密碼落地比對 (ADWS203X 內網回寫)：主 AD (details) 的密碼是否落後於鏡像 AD 上攔截到的密碼
+     */
+    public static boolean isSourcePasswordBehind(ConnectorSpaceAdPersonDetails source,
+            ConnectorSpaceAdPersonMirrorPwd landed) {
+
+        if (null == landed || StringUtils.isBlank(landed.getUnicodepwd())
+                || StringUtils.isBlank(landed.getUnicodepwdHash()) || null == landed.getPwdlastset())
+            return false;
+
+        if (StringUtils.equalsIgnoreCase(source.getUnicodepwdHash(), landed.getUnicodepwdHash()))
+            return false;
+
+        return null == source.getPwdlastset() || landed.getPwdlastset().after(source.getPwdlastset());
+    }
 
     /**
      * 建立目標 AD 連線池 (不註冊為 Spring bean，避免其他 job 啟動時連線)

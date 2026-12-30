@@ -8,8 +8,13 @@ import com.cht.directory.connector.service.StatusLogsService;
 import com.cht.directory.connector.sync.config.ServiceParameters;
 import com.cht.directory.domain.ConnectorSpaceAdPersonDetails;
 import com.cht.directory.domain.ConnectorSpaceAdPersonExternalDetails;
+import com.cht.directory.connector.sync.support.TargetDirectorySupport;
+import com.cht.directory.domain.ConnectorSpaceAdPersonMirrorPwd;
+import com.cht.directory.repository.ConnectorSpaceAdPersonDetailsRepository;
 import com.cht.directory.repository.ConnectorSpaceAdPersonExternalDetailsRepository;
+import com.cht.directory.repository.ConnectorSpaceAdPersonMirrorPwdRepository;
 import com.unboundid.ldap.sdk.LDAPResult;
+import com.unboundid.ldap.sdk.SearchResultEntry;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
@@ -19,7 +24,9 @@ import org.springframework.util.ObjectUtils;
 
 import java.sql.Timestamp;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Slf4j
 @Component
@@ -38,6 +45,15 @@ public class ActivedirectoryPwdService {
     private ConnectorSpaceAdPersonExternalDetailsRepository connectorSpaceAdPersonExternalDetailsRepository;
 
     @Autowired
+    private ConnectorSpaceAdPersonDetailsRepository connectorSpaceAdPersonDetailsRepository;
+
+    @Autowired
+    private ConnectorSpaceAdPersonMirrorPwdRepository connectorSpaceAdPersonMirrorPwdRepository;
+
+    @Autowired
+    private TargetDirectorySupport targetDirectorySupport;
+
+    @Autowired
     private StatusLogsService statusLogsService;
 
     @Autowired
@@ -49,22 +65,37 @@ public class ActivedirectoryPwdService {
 
         log.info("ServiceParameters : {}", serviceParameters);
 
+        boolean external = StringUtils.equalsIgnoreCase("external", serviceParameters.getPlaceholder());
+
+        // 內網帶 -mirror <名稱>：把該鏡像 AD 上攔截到的密碼回寫主 AD，作業名稱帶鏡像名稱 (各台分開記錄)
+        String mirrorName = external ? null
+                : TargetDirectorySupport.normalizeMirrorName(serviceParameters.getMirror());
+        boolean writeback = TargetDirectorySupport.isValidMirrorName(mirrorName);
+        String jobName = writeback ? "pwd-" + mirrorName : "pwd";
+        String jobDesc = writeback ? "回寫AD密碼(" + mirrorName + ")" : "同步AD密碼";
+
         Boolean running = true;
         health = "Y";
         Date date = new Date();
         Timestamp startDateTime = new Timestamp(date.getTime());
         long startTime = System.currentTimeMillis(); // 取得開始時間 (毫秒)
-        statusLogsService.record("pwd", serviceParameters.getBasedn(), "同步AD密碼",
+        statusLogsService.record(jobName, serviceParameters.getBasedn(), jobDesc,
                 startDateTime, running, health, 0);
 
         try {
-            eventLogsService.del("pwd", serviceParameters.getBasedn());
+            eventLogsService.del(jobName, serviceParameters.getBasedn());
 
             // 外網
-            if (StringUtils.equalsIgnoreCase("external",
-                    serviceParameters.getPlaceholder())) {
+            if (external) {
 
                 performExternalPasswordChange();
+            } else if (null != mirrorName) {
+
+                if (!writeback)
+                    throw new IllegalStateException("-mirror <" + mirrorName
+                            + "> is invalid, only letters, digits and '-' are allowed (max 32)");
+
+                performMirrorPasswordWriteback(mirrorName, jobName);
             }
 
             // HE: exception log 測試
@@ -75,15 +106,113 @@ public class ActivedirectoryPwdService {
             // 排除非 UTF-8 合法字元（尤其是 0x00 null byte）
             stackTrace = stackTrace.replace("\u0000", "").replaceAll("[\\p{Cntrl}&&[^\r\n\t]]", "");
             log.error("{}", stackTrace);
-            eventLogsService.record("pwd", serviceParameters.getBasedn(), stackTrace, DataUtils.hash(stackTrace));
+            eventLogsService.record(jobName, serviceParameters.getBasedn(), stackTrace, DataUtils.hash(stackTrace));
             health = "N";
         }
 
         running = false;
         long endTime = System.currentTimeMillis(); // 取得結束時間 (毫秒)
         long duration = (endTime - startTime) / 1000; // 轉換為秒數
-        statusLogsService.record("pwd", serviceParameters.getBasedn(), "同步AD密碼",
+        statusLogsService.record(jobName, serviceParameters.getBasedn(), jobDesc,
                 startDateTime, running, health, duration);
+    }
+
+    /**
+     * 內網密碼回寫：使用者在鏡像 AD (ex: PC 加入的網域) 上改的密碼寫回主 AD。
+     * <p>
+     * 鏡像 AD 上攔截到的密碼記在 connector_space_ad_person_mirror_pwd，details 的密碼代表主 AD，以 hash 比對：
+     * 不同且鏡像 AD 的較新才回寫。回寫後主 AD 的 interceptor 會把 details 更新成同一組密碼，
+     * 兩邊 hash 相同即停止；details 更新後也會照原流程同步到外網。
+     * (反方向：details 較新，由 ADWS206X 寫入鏡像 AD)
+     */
+    private void performMirrorPasswordWriteback(String mirrorName, String jobName) throws Exception {
+
+        String placeholder = serviceParameters.getPlaceholder();
+        String basedn = serviceParameters.getBasedn();
+
+        List<ConnectorSpaceAdPersonMirrorPwd> landedPwds = connectorSpaceAdPersonMirrorPwdRepository
+                .findAllByMirror(mirrorName);
+        log.info("Mirror <{}> landed password size: {}", mirrorName, landedPwds.size());
+
+        if (landedPwds.isEmpty())
+            return;
+
+        // 主 AD 的帳號 (key: sAMAccountName 小寫)
+        Map<String, ConnectorSpaceAdPersonDetails> persons = new HashMap<>();
+        for (ConnectorSpaceAdPersonDetails details : connectorSpaceAdPersonDetailsRepository
+                .findAllByPlaceholder(placeholder)) {
+            if (StringUtils.isNotBlank(details.getSamaccountname()))
+                persons.put(details.getSamaccountname().toLowerCase(), details);
+        }
+
+        int chgCount = 0;
+
+        for (ConnectorSpaceAdPersonMirrorPwd landed : landedPwds) {
+
+            ConnectorSpaceAdPersonDetails details = persons
+                    .get(StringUtils.lowerCase(landed.getSamaccountname()));
+
+            // 主 AD 沒有此帳號、已標記刪除 (-1)、排除清單 (-2)、不在本次範圍內：不處理
+            if (null == details || StringUtils.equalsAny(details.getObjectguid(), "-1", "-2")
+                    || (StringUtils.isNotBlank(basedn) && !StringUtils.endsWithIgnoreCase(details.getDn(), basedn)))
+                continue;
+
+            if (!TargetDirectorySupport.isSourcePasswordBehind(details, landed))
+                continue;
+
+            String dn = details.getDn();
+
+            try {
+                SearchResultEntry entry = activeDirectoryService.getEntry(dn, "pwdLastSet");
+
+                if (null == entry) {
+
+                    log.warn("user <{}> is not existed in ad, bypass password writeback", dn);
+                    continue;
+                }
+
+                // 主 AD 的密碼已比鏡像 AD 攔截到的新 (剛回寫完或主 AD 上剛改過，interceptor 尚未更新 details)：不回寫，
+                // 也避免主 AD 的 interceptor 異常時每輪重寫
+                Timestamp adPwdlastset = targetDirectorySupport.getPwdLastSet(entry);
+                if (null != adPwdlastset && !landed.getPwdlastset().after(adPwdlastset)) {
+
+                    log.info("user <{}> ad password ({}) is newer than mirror password ({}), bypass", dn,
+                            adPwdlastset, landed.getPwdlastset());
+                    continue;
+                }
+
+                chgCount += 1;
+                log.info("(Dryrun : {}) user <{}> mirror <{}> password ({}) is updated, write back ad password ({})",
+                        serviceParameters.isDryrun(), dn, mirrorName, landed.getPwdlastset(), adPwdlastset);
+
+                if (!serviceParameters.isDryrun()) {
+
+                    // pwd filter 攔載到的其實是 samAccountName
+                    byte[] unicodePwd = kmsClientService.decrypt(landed.getSamaccountname(),
+                            landed.getUnicodepwd());
+
+                    LDAPResult result = activeDirectoryService.changeUserPassword(dn, unicodePwd,
+                            landed.getUnicodepwdHash(), landed.getPwdlastset(), adPwdlastset);
+
+                    log.info("result = {}", result);
+
+                    result = activeDirectoryService.unlockOrganizationPerson(dn);
+
+                    log.info("result = {}", result);
+                }
+            } catch (Exception ex) {
+
+                String stackTrace = ExceptionUtils.getStackTrace(ex);
+                stackTrace = "dn: " + dn + "\n" + stackTrace;
+                // 排除非 UTF-8 合法字元（尤其是 0x00 null byte）
+                stackTrace = stackTrace.replace("\u0000", "").replaceAll("[\\p{Cntrl}&&[^\r\n\t]]", "");
+                log.error("{}", stackTrace);
+                eventLogsService.record(jobName, basedn, stackTrace, DataUtils.hash(stackTrace));
+                health = "N";
+            }
+        }
+
+        log.info("Mirror <{}> password writeback size: {}", mirrorName, chgCount);
     }
 
     /**

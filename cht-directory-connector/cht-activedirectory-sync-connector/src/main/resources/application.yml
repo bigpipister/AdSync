@@ -108,6 +108,13 @@ activedirectory:
         upndomain:
         # 密碼比對緩衝 (分鐘)：來源 pwdlastset > 鏡像 AD pwdLastSet - 緩衝 即覆寫密碼
         pwd-buffer-minutes: 0
+        # 鏡像 AD 的密碼是否落地：使用者會直接在鏡像 AD 上改密碼 (ex: PC 加入的網域) 時設為 true
+        # 前提：鏡像 AD 的 DC 裝 password filter，interceptor 設定 server.mirrorName=<名稱>，
+        #       資料庫已建立 connector_space_ad_person_mirror_pwd
+        # true 時密碼以 hash 比對：details (主 AD) 較新由 ADWS206X 寫入鏡像 AD，
+        #       鏡像 AD 較新由 ADWS203X -mirror <名稱> 回寫主 AD (內網)
+        # false 時只比對時間 (鏡像 AD 的密碼只由本程式寫入，ex: 外網的鏡像)
+        pwd-landed: false
         # 刪除鏡像 AD 上 (同步範圍內) 來源已不存在的帳號、群組、OU：不另設開關，
         # 與 ADWS204X 共用 activedirectory.service.removeuser.enabled / maxlimit (各類物件分開計算)
         ldap:
@@ -126,6 +133,7 @@ activedirectory:
       #  mofdn:
       #  upndomain:
       #  pwd-buffer-minutes: 0
+      #  pwd-landed: false
       #  ldap:
       #    host:
       #    port: 636

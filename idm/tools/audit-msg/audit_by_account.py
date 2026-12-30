@@ -255,7 +255,17 @@ def build(recs):
             m = re.search(r'change cn:\s*(\w+), hash password:\s*(\w+)', det)
             if m:
                 acct, h = m.group(1).upper(), m.group(2)
-                if r['zone'] == '內網':
+                if r.get('target'):
+                    # 鏡像 AD 上的攔截 (密碼落地)：程式 (206) 寫入的回寫，或使用者直接在鏡像 AD 改密碼
+                    t = ts_of(r['time'])
+                    by_sync = any((acct, (t + timedelta(seconds=d)).strftime(TS)) in pwd_change_at
+                                  for d in range(-5, 6)) if t else False
+                    label = '鏡像 %s' % r['target']
+                    if by_sync:
+                        add(acct, r, '鏡像攔截：程式寫入的密碼回寫 (hash %s)' % short_hash(h), label)
+                    else:
+                        add(acct, r, '鏡像攔截：使用者在鏡像 AD 改密碼，待回寫主 AD (hash %s)' % short_hash(h), label)
+                elif r['zone'] == '內網':
                     inner_hash[acct] = h
                     add(acct, r, '內網攔截到新密碼 (hash %s)' % short_hash(h))
                 else:

@@ -28,6 +28,11 @@ public class MirrorProperties {
     // 鏡像 AD 帳號的 UPN 後綴 (必填)，與主 AD 不同時，UPN 由 activedirectory.service.upndomain 轉換為此值
     private String upndomain;
 
+    // 鏡像 AD 的密碼是否落地：鏡像 AD 的 DC 有裝 password filter (interceptor 設定 server.mirrorName) 時設為 true，
+    // 攔截到的密碼記在 connector_space_ad_person_mirror_pwd，密碼改以 hash 比對 (使用者可在鏡像 AD 上改密碼的情境)；
+    // false 則只比對時間 (鏡像 AD 的密碼只由本程式寫入)
+    private boolean pwdLanded = false;
+
     // 密碼比對緩衝 (分鐘)：來源 pwdlastset > 鏡像 AD pwdLastSet - 緩衝 即覆寫密碼
     private int pwdBufferMinutes = 0;
 
