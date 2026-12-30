@@ -135,7 +135,67 @@
 
 ## 5. 部署時的開關
 
-### sync-connector（`application.yml` 或各區 yml）
+### 三個開關各自管什麼
+
+| 開關 | 設在哪 | 誰看 | 作用 |
+|---|---|---|---|
+| `-Dserver.mirrorName=<名稱>` | 新 AD 的攔截服務 | 攔截服務 | 密碼寫小表，不寫 `details` |
+| `mirrors.<名稱>.pwd-landed: true` | 內網 yml | **只有 206** | 206 的密碼判斷多比一次小表 |
+| `-mirror <名稱>` | job 參數 | 206 和 203 | 指定是哪一台鏡像 |
+
+小表 = `connector_space_ad_person_mirror_pwd`。
+
+### 206 怎麼知道要比小表
+
+靠的就是 yml 裡的 `pwd-landed`。`-mirror <名稱>` 對 206 有兩個用途：
+
+1. 到 yml 找 `mirrors.<名稱>` 那一組設定（連線、網域，以及 `pwd-landed`）。
+2. `pwd-landed` 是 `true` 時，用這個名稱到小表撈出屬於這台鏡像的資料列來比對。
+
+所以同樣是 `-name ADWS206X -mirror <名稱>`，行為由 yml 決定：
+
+- 外網的鏡像設 `pwd-landed: false`：不碰小表，只比時間。
+- 內網的新 AD 設 `pwd-landed: true`：多比小表的 hash。
+
+### 203 怎麼知道要回寫
+
+203 不讀 `mirrors.<名稱>` 那組設定，它的開關就是 `-mirror` 參數本身：
+
+- 內網有帶 `-mirror <名稱>`：用這個名稱到小表撈資料，和 `details` 比 hash，小表較新的就寫回舊 AD。
+- 內網沒帶：和現在一樣什麼都不做。
+- 外網：不管有沒有帶，都走原本的外網密碼同步。
+
+回寫是寫進主 AD，用的是 yml 裡原本的主 AD 連線，所以不需要鏡像那組連線設定。
+
+### 為什麼不會來回互寫
+
+比對的第一步是 hash，**hash 相同就結束，不看時間**；時間只在 hash 不同時用來決定哪一邊是新的。
+
+```
+1. hash 相同？            → 是：結束，什麼都不做
+2. hash 不同，誰的時間新？ → details 新：206 寫進新 AD
+                           → 小表新：203 回寫舊 AD
+```
+
+| 步驟 | 發生什麼 | `details` | 小表 | 比對結果 |
+|---|---|---|---|---|
+| 1 | 使用者在 PC 改成 B | A，09:00 | B，10:00 | hash 不同，小表較新 → 203 回寫 |
+| 2 | 203 把 B 寫進舊 AD，舊 AD 攔截更新 `details` | B，10:05 | B，10:00 | |
+| 3 | 206 來比 | B，10:05 | B，10:00 | hash 相同 → 不做事 |
+
+第 3 步 `details` 的時間雖然比小表新，但兩邊是同一組密碼，206 不會寫，新 AD 的攔截也不會被觸發。
+只比時間的話就會來回互寫，因為每次攔截都把時間更新成當下。
+
+### 整理成一句話
+
+- **攔截**：`mirrorName` 決定密碼寫哪張表。
+- **206**：`-mirror` 指定哪一台，yml 的 `pwd-landed` 決定要不要比小表。
+- **203**：內網帶了 `-mirror` 就回寫，名稱用來找小表的資料。
+
+三個地方的名稱要相同，因為小表是用這個名稱區分各台鏡像的。
+名稱限小寫英數字與 `-`，最長 32；攔截服務與 job 參數帶大寫時都會自動轉小寫。
+
+### yml 範例（`application.yml` 或各區 yml）
 
 ```yaml
 activedirectory:
@@ -147,36 +207,29 @@ activedirectory:
         mofdn:                  # 留空則由主 AD 的 mofdn 換 domain
         upndomain: "@..."
         pwd-buffer-minutes: 0
-        pwd-landed: false       # 新：鏡像 AD 的密碼是否落地
+        pwd-landed: false       # 鏡像 AD 的密碼是否落地，只有 206 會讀
         ldap:
-          host:                 # 可多台，逗號分隔
+          host:                 # 可多台，逗號分隔，排前面的優先
           port: 636
           secure: true
           username:
           password:
 ```
 
+### 其他相關設定
+
 | 設定／參數 | 說明 |
 |---|---|
 | `mirrors.<名稱>` | 一組一台鏡像 AD。MOF 根 OU 要先在鏡像 AD 手動建好 |
-| `mirrors.<名稱>.pwd-landed` | `true`：使用者會在該鏡像 AD 改密碼，密碼比 hash（內網新 AD）。`false`：只比時間（外網鏡像） |
-| `-mirror <名稱>` | 206 必填；內網 203 帶了才會做回寫；外網 203 不需要 |
 | `removeuser.enabled` / `maxlimit` | 204 與所有鏡像共用，各類物件分開計算 |
+| `-Dserver.logRegion=inner\|external` | 攔截服務的場域，鏡像模式下仍要設（用來確認帳號存在於 `details`） |
+| `-Dlog.datasource.*` | 攔截服務寫入用連線（`details` 密碼、小表、稽核） |
+| `-Dweb.datasource.*` | 攔截服務網頁查詢用連線，本次未改動 |
 
-### 攔截服務（WinSW 設定檔的 `<arguments>`，以 `-D` 傳入）
-
-| 參數 | 說明 |
-|---|---|
-| `-Dserver.logRegion=inner\|external` | 場域，鏡像模式下仍要設（用來確認帳號存在於 `details`） |
-| `-Dserver.mirrorName=<名稱>` | 新：有設就是鏡像模式，密碼寫小表、不動 `details`；沒設與原本相同 |
-| `-Dlog.datasource.*` | 寫入用連線（`details` 密碼、小表、稽核） |
-| `-Dweb.datasource.*` | 網頁查詢用連線，本次未改動 |
-
-鏡像模式下，`details` 沒有的帳號不會寫進小表（避免存到管理員、服務帳號的密碼）。
-
-### 三個名稱必須相同
-
-`mirrors.<名稱>`、job 的 `-mirror <名稱>`、攔截服務的 `-Dserver.mirrorName=<名稱>`。
+- 攔截服務的參數寫在 WinSW 設定檔的 `<arguments>`，以 `-D` 傳入。
+- 鏡像模式下，`details` 沒有的帳號不會寫進小表（避免存到管理員、服務帳號的密碼）。
+- LDAP 連線（主 AD、205、206）的 `host` 都可填多個 IP：依序嘗試、不輪流，第一台連不上才換下一台；
+  所有 IP 共用同一個 port。攔截服務連的是資料庫，只能設一個位址。
 
 ## 6. 上線步驟
 
