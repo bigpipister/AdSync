@@ -117,20 +117,20 @@ run_java() {  # $1=in|ex $2=標籤 $3=job -name $4=basedn $5...=額外 -D
     -Dspring.config.additional-location=/var/jenkins_home/activedirectory_sync/application-B01$side.yml \
     -Dkms.client.jceks.name=/var/jenkins_home/activedirectory_sync/adws.jceks \
     "$@" /var/jenkins_home/activedirectory_sync/cht-activedirectory-sync-connector-1.0.jar \
-    -name "$name" -basedn "$basedn" > "$lg" 2>&1
+    -name "$name" -basedn "$basedn" $JOB_ARGS > "$lg" 2>&1
   local rc=$?
   printf '%s/%s\t%s\t%s\n' "$side" "$tag" "$rc" "$lg" >> "$RD/jobs.txt"
   printf '   %-4s %-34s exit=%s\n' "$side" "$tag" "$rc"
 }
 run206() {
-  run_java ex ADWS206X ADWS206X "$BASEDN_EX" \
-    -Dactivedirectory.service.mirror.enabled=true \
-    -Dactivedirectory.service.mirror.domaindn="$MI" \
-    -Dactivedirectory.service.mirror.upndomain=@mirror.gov.tw \
-    -Dactivedirectory.service.mirror.ldap.host=$PROXY \
-    -Dactivedirectory.service.mirror.ldap.port=2636 \
-    -Dactivedirectory.service.mirror.ldap.username="$MI_U" \
-    -Dactivedirectory.service.mirror.ldap.password="$MI_PW"
+  JOB_ARGS="-mirror m1" run_java ex ADWS206X ADWS206X "$BASEDN_EX" \
+    -Dactivedirectory.service.mirrors.m1.enabled=true \
+    -Dactivedirectory.service.mirrors.m1.domaindn="$MI" \
+    -Dactivedirectory.service.mirrors.m1.upndomain=@mirror.gov.tw \
+    -Dactivedirectory.service.mirrors.m1.ldap.host=$PROXY \
+    -Dactivedirectory.service.mirrors.m1.ldap.port=2636 \
+    -Dactivedirectory.service.mirrors.m1.ldap.username="$MI_U" \
+    -Dactivedirectory.service.mirrors.m1.ldap.password="$MI_PW"
 }
 run205() {
   run_java ex ADWS205X ADWS205X "$BASEDN_EX" \

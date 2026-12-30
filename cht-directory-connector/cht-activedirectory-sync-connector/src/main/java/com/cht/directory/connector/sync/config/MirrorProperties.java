@@ -1,20 +1,18 @@
 package com.cht.directory.connector.sync.config;
 
-import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.stereotype.Component;
-
 import lombok.Data;
 
 /**
- * ADWS206X 鏡像 AD 設定 (activedirectory.service.mirror)
+ * ADWS206X 一台鏡像 AD 的設定 (activedirectory.service.mirrors.&lt;名稱&gt;)
  * <p>
- * 將主 AD (外網) 的 OU、群組、帳號、群組成員、密碼同步到另一台鏡像 AD。
+ * 可設定多組，執行時以 -mirror &lt;名稱&gt; 指定要同步哪一台。
+ * 不是啟動時就綁定的 bean，只在執行 ADWS206X 時讀取指定的那一組，其他 job 不受影響。
+ * <p>
+ * 將主 AD 的 OU、群組、帳號、群組成員、密碼同步到另一台鏡像 AD。
  * 鏡像 AD 的連線 (ldap) 與 domain 結構 (domaindn / mofdn / upndomain) 都在此區塊設定；
  * 主 AD 的 domain 結構沿用 activedirectory.service (domaindn / mofdn / upndomain) 作為轉換來源。
  */
 @Data
-@Component
-@ConfigurationProperties(prefix = "activedirectory.service.mirror")
 public class MirrorProperties {
 
     // 是否啟用鏡像

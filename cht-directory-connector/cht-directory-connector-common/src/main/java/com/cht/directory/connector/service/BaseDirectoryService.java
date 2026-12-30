@@ -32,6 +32,21 @@ public class BaseDirectoryService {
     @Autowired(required = false)
     protected AuditLogsService auditLogsService;
 
+    // 寫入 audit_logs.correlationid 的預設值：標示這台 AD 是哪一個同步目標 (ex: ADWS206X 的鏡像名稱)，
+    // 未設定時維持原本的值 (主 AD)
+    protected String correlationId;
+
+    public void setCorrelationId(String correlationId) {
+
+        this.correlationId = correlationId;
+    }
+
+    // 個別操作有指定時以個別操作為準
+    protected String correlationId(String objectCorrelationId) {
+
+        return StringUtils.isNotBlank(objectCorrelationId) ? objectCorrelationId : correlationId;
+    }
+
     @Autowired
     public BaseDirectoryService(LDAPConnectionPool connectionPool) {
 
@@ -82,7 +97,7 @@ public class BaseDirectoryService {
 
             auditLogsService.audit(addObject.getAuditLogsCategoryType().getActivityDisplayName(), ldifRequest,
                     addObject.getAuditLogsCategoryType().getCategory(),
-                    addObject.getCorrelationId(), addObject.getLogname(), auditLogsResult,
+                    correlationId(addObject.getCorrelationId()), addObject.getLogname(), auditLogsResult,
                     result.getResultCode().intValue(), result.getResultString(), addObject.getDn(),
                     endTime - startTime);
 
@@ -94,7 +109,7 @@ public class BaseDirectoryService {
 
             auditLogsService.audit(addObject.getAuditLogsCategoryType().getActivityDisplayName(), ldifRequest,
                     addObject.getAuditLogsCategoryType().getCategory(),
-                    addObject.getCorrelationId(), addObject.getLogname(), AuditLogsResult.FAILURE,
+                    correlationId(addObject.getCorrelationId()), addObject.getLogname(), AuditLogsResult.FAILURE,
                     ex.getResultCode().intValue(), resultString, addObject.getDn(), endTime - startTime);
 
             throw ex;
@@ -138,7 +153,7 @@ public class BaseDirectoryService {
 
             auditLogsService.audit(modifyObject.getAuditLogsCategoryType().getActivityDisplayName(),
                     ldifRequest, modifyObject.getAuditLogsCategoryType().getCategory(),
-                    modifyObject.getCorrelationId(), this.getClass().getName(), auditLogsResult,
+                    correlationId(modifyObject.getCorrelationId()), this.getClass().getName(), auditLogsResult,
                     result.getResultCode().intValue(), result.getResultString(),
                     modifyObject.getDn(), endTime - startTime);
 
@@ -150,7 +165,7 @@ public class BaseDirectoryService {
 
             auditLogsService.audit(modifyObject.getAuditLogsCategoryType().getActivityDisplayName(),
                     ldifRequest, modifyObject.getAuditLogsCategoryType().getCategory(),
-                    modifyObject.getCorrelationId(), this.getClass().getName(),
+                    correlationId(modifyObject.getCorrelationId()), this.getClass().getName(),
                     AuditLogsResult.FAILURE, ex.getResultCode().intValue(), resultString,
                     modifyObject.getDn(), endTime - startTime);
 
@@ -179,7 +194,7 @@ public class BaseDirectoryService {
 
             auditLogsService.audit(deleteObject.getAuditLogsCategoryType().getActivityDisplayName(),
                     ldifRequest, deleteObject.getAuditLogsCategoryType().getCategory(),
-                    deleteObject.getCorrelationId(), this.getClass().getName(), auditLogsResult,
+                    correlationId(deleteObject.getCorrelationId()), this.getClass().getName(), auditLogsResult,
                     result.getResultCode().intValue(), result.getResultString(),
                     deleteObject.getDn(), endTime - startTime);
 
@@ -192,7 +207,7 @@ public class BaseDirectoryService {
 
             auditLogsService.audit(deleteObject.getAuditLogsCategoryType().getActivityDisplayName(),
                     ldifRequest, deleteObject.getAuditLogsCategoryType().getCategory(),
-                    deleteObject.getCorrelationId(), this.getClass().getName(),
+                    correlationId(deleteObject.getCorrelationId()), this.getClass().getName(),
                     AuditLogsResult.FAILURE, ex.getResultCode().intValue(), resultString,
                     deleteObject.getDn(), endTime - startTime);
 

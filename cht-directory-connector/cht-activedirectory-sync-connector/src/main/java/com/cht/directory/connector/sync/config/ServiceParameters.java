@@ -70,6 +70,11 @@ public class ServiceParameters {
     @Value("${activedirectory.service.removeuser.maxlimit:10}")
     private int removeAduserMaxlimit;
 
+    // mirror job
+    @Parameter(names = {
+            "-mirror" }, description = "mirror target name of activedirectory.service.mirrors.<name> (required by ADWS206X)", required = false)
+    private String mirror;
+
     public void parse(String[] args) throws Exception {
 
         JCommander jCommander = JCommander.newBuilder().addObject(this).build();

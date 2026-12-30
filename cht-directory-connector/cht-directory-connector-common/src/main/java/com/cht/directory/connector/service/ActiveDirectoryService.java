@@ -374,7 +374,7 @@ public class ActiveDirectoryService extends BaseDirectoryService {
                             : AuditLogsResult.FAILURE;
 
             auditLogsService.audit(auditLogsCategoryType.getActivityDisplayName(),
-                    ldifChangeRecord.toLDIFString(), auditLogsCategoryType.getCategory(), "",
+                    ldifChangeRecord.toLDIFString(), auditLogsCategoryType.getCategory(), StringUtils.defaultString(correlationId),
                     this.getClass().getName(), auditLogsResult, result.getResultCode().intValue(),
                     result.getResultString(), targetDn, endTime - startTime);
 
@@ -385,7 +385,7 @@ public class ActiveDirectoryService extends BaseDirectoryService {
             String resultString = StringUtils.defaultString(ex.getResultString()).replace("\0", "");
 
             auditLogsService.audit(auditLogsCategoryType.getActivityDisplayName(),
-                    ldifChangeRecord.toLDIFString(), auditLogsCategoryType.getCategory(), "",
+                    ldifChangeRecord.toLDIFString(), auditLogsCategoryType.getCategory(), StringUtils.defaultString(correlationId),
                     this.getClass().getName(), AuditLogsResult.FAILURE, ex.getResultCode().intValue(),
                     resultString, targetDn, endTime - startTime);
 
@@ -428,7 +428,7 @@ public class ActiveDirectoryService extends BaseDirectoryService {
         auditLogsService.audit(
                 AuditLogsCategoryType.UserManagement_AddMemberToGroup.getActivityDisplayName(),
                 ldifChangeRecord.toLDIFString(),
-                AuditLogsCategoryType.UserManagement_AddMemberToGroup.getCategory(), "",
+                AuditLogsCategoryType.UserManagement_AddMemberToGroup.getCategory(), StringUtils.defaultString(correlationId),
                 this.getClass().getName(), auditLogsResult, result.getResultCode().intValue(),
                 result.getResultString(), memberDn, endTime - startTime);
 
@@ -473,7 +473,7 @@ public class ActiveDirectoryService extends BaseDirectoryService {
         auditLogsService.audit(
                 AuditLogsCategoryType.UserManagement_RemoveMemberFromGroup.getActivityDisplayName(),
                 ldifChangeRecord.toLDIFString(),
-                AuditLogsCategoryType.UserManagement_AddMemberToGroup.getCategory(), "",
+                AuditLogsCategoryType.UserManagement_AddMemberToGroup.getCategory(), StringUtils.defaultString(correlationId),
                 this.getClass().getName(), auditLogsResult, result.getResultCode().intValue(),
                 result.getResultString(), memberDn, endTime - startTime);
 

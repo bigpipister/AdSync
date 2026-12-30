@@ -37,15 +37,15 @@ run206() {  # $1=標籤 $2...=額外的 job 參數（例：-removeaduser false�
   docker exec -u jenkins -w /var/jenkins_home adsync-jenkins-1 java -jar \
     -Dspring.config.additional-location=/var/jenkins_home/activedirectory_sync/application-B01ex.yml \
     -Dkms.client.jceks.name=/var/jenkins_home/activedirectory_sync/adws.jceks \
-    -Dactivedirectory.service.mirror.enabled=true \
-    -Dactivedirectory.service.mirror.domaindn="$D" \
-    -Dactivedirectory.service.mirror.upndomain=@fia.gov.tw \
-    -Dactivedirectory.service.mirror.ldap.host=10.22.242.41 \
-    -Dactivedirectory.service.mirror.ldap.port=1636 \
-    -Dactivedirectory.service.mirror.ldap.username="$U" \
-    -Dactivedirectory.service.mirror.ldap.password="$P" \
+    -Dactivedirectory.service.mirrors.m1.enabled=true \
+    -Dactivedirectory.service.mirrors.m1.domaindn="$D" \
+    -Dactivedirectory.service.mirrors.m1.upndomain=@fia.gov.tw \
+    -Dactivedirectory.service.mirrors.m1.ldap.host=10.22.242.41 \
+    -Dactivedirectory.service.mirrors.m1.ldap.port=1636 \
+    -Dactivedirectory.service.mirrors.m1.ldap.username="$U" \
+    -Dactivedirectory.service.mirrors.m1.ldap.password="$P" \
     /var/jenkins_home/activedirectory_sync/cht-activedirectory-sync-connector-1.0.jar \
-    -name ADWS206X -basedn "$BASEDN" "$@" > "$log" 2>&1
+    -name ADWS206X -mirror m1 -basedn "$BASEDN" "$@" > "$log" 2>&1
   local rc=$?
   printf '## 206 [%s] exit=%s  add ou/group/person=%s/%s/%s  move=%s  modify ou/group/person=%s/%s/%s  password=%s  member +/-=%s/%s  delete=%s  errors=%s\n' \
     "$tag" "$rc" "$(cnt ') Add ou ')" "$(cnt ') Add group ')" "$(cnt ') Add person ')" "$(cnt ') Move ')" \

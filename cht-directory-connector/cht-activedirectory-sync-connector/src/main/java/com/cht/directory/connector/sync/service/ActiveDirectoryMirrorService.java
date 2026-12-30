@@ -12,11 +12,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 import com.cht.directory.connector.security.KmsClientService;
@@ -49,8 +53,9 @@ import lombok.extern.slf4j.Slf4j;
  * 將 OU、群組、帳號、群組成員、密碼同步到另一台鏡像 AD，使鏡像 AD 的 MOF 範圍與主 AD 一致。
  * <ul>
  * <li>不套用 ADWS202X 的業務規則，來源有什麼就同步什麼</li>
- * <li>鏡像 AD 與主 AD domain 不同時，DN 由 activedirectory.service.domaindn 轉為 mirror.domaindn，
- * UPN 後綴由 activedirectory.service.upndomain 轉為 mirror.upndomain</li>
+ * <li>可設定多台鏡像 AD (activedirectory.service.mirrors.&lt;名稱&gt;)，以 -mirror &lt;名稱&gt; 指定，一次執行同步一台</li>
+ * <li>鏡像 AD 與主 AD domain 不同時，DN 由 activedirectory.service.domaindn 轉為該鏡像的 domaindn，
+ * UPN 後綴由 activedirectory.service.upndomain 轉為該鏡像的 upndomain</li>
  * <li>比對鍵：OU 以 DN、群組與帳號以 cn (cn 在 domain 內唯一，可處理跨 OU 搬移)</li>
  * <li>鏡像 AD 的狀態不落地，每次執行時直接讀取到記憶體比對</li>
  * <li>鏡像 AD 的連線只在此 job 執行時建立，不影響其他 job</li>
@@ -61,9 +66,14 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class ActiveDirectoryMirrorService {
 
+    // 作業名稱：實際寫入 status_logs / event_logs 時帶鏡像名稱 (mirror-<名稱>、鏡像AD同步(<名稱>))，各台分開記錄
     private static final String JOB_NAME = "mirror";
     private static final String JOB_DESC = "鏡像AD同步";
-    private static final String CONFIG_PREFIX = "activedirectory.service.mirror";
+    // 鏡像設定位置：activedirectory.service.mirrors.<名稱>
+    private static final String CONFIG_PREFIX = "activedirectory.service.mirrors";
+    // 鏡像名稱會寫入 status_logs / event_logs 的 jobname 與 audit_logs 的 correlationid，限制可用字元
+    // (小寫英數字與 -，同時也是設定檔 key 可用的字元；-mirror 帶大寫時轉為小寫)
+    private static final Pattern MIRROR_NAME_PATTERN = Pattern.compile("[a-z0-9][a-z0-9-]{0,31}");
 
     // 已標記刪除
     private static final String OBJECTGUID_DELETED = "-1";
@@ -95,8 +105,10 @@ public class ActiveDirectoryMirrorService {
     @Autowired
     private ServiceParameters serviceParameters;
 
+    // 執行當下才從設定讀取 activedirectory.service.mirrors.<名稱>
+    // (不做成啟動時就綁定的 bean：mirrors 區塊留空或寫錯時不影響其他 job)
     @Autowired
-    private MirrorProperties mirrorProperties;
+    private Environment environment;
 
     @Autowired
     private KmsClientService kmsClientService;
@@ -122,6 +134,12 @@ public class ActiveDirectoryMirrorService {
     private String health = "Y";
 
     // 每次執行時計算
+    // 本次同步的鏡像名稱 (-mirror，必填)
+    private String mirrorName;
+    private String jobName = JOB_NAME;
+    private String jobDesc = JOB_DESC;
+    private String configPrefix = CONFIG_PREFIX;
+    private MirrorProperties mirrorProperties;
     private DN sourceDomain;
     private DN mirrorDomain;
     private DN mirrorMofdn;
@@ -159,29 +177,34 @@ public class ActiveDirectoryMirrorService {
     public void executeMirror() throws Exception {
 
         log.info("ServiceParameters : {}", serviceParameters);
-        log.info("MirrorProperties : {}", mirrorProperties);
+
+        // 先決定作業名稱，設定有誤時錯誤才會記在這台鏡像自己的 status_logs / event_logs
+        resolveJobName();
 
         Boolean running = true;
         health = "Y";
         Date date = new Date();
         Timestamp startDateTime = new Timestamp(date.getTime());
         long startTime = System.currentTimeMillis(); // 取得開始時間 (毫秒)
-        statusLogsService.record(JOB_NAME, serviceParameters.getBasedn(), JOB_DESC, startDateTime, running,
+        statusLogsService.record(jobName, serviceParameters.getBasedn(), jobDesc, startDateTime, running,
                 health, 0);
 
         LDAPConnectionPool mirrorConnectionPool = null;
 
         try {
-            eventLogsService.del(JOB_NAME, serviceParameters.getBasedn());
+            eventLogsService.del(jobName, serviceParameters.getBasedn());
 
             initialize();
 
             // 只在此 job 執行時建立鏡像 AD 連線
             mirrorConnectionPool = targetDirectorySupport.createConnectionPool(mirrorProperties.getLdap(),
-                    CONFIG_PREFIX);
+                    configPrefix);
             ActiveDirectoryService mirrorAdService = targetDirectorySupport
                     .createActiveDirectoryService(mirrorConnectionPool, mirrorDomain.toString(),
                             mirrorMofdn.toString());
+
+            // 這台鏡像 AD 的異動在 audit_logs.correlationid 記鏡像名稱 (檢測信依此分開統計)
+            mirrorAdService.setCorrelationId(mirrorName);
 
             // MOF 根 OU 需事先在鏡像 AD 建好
             if (null == mirrorAdService.getEntry(mirrorMofdn.toString()))
@@ -208,8 +231,30 @@ public class ActiveDirectoryMirrorService {
         running = false;
         long endTime = System.currentTimeMillis(); // 取得結束時間 (毫秒)
         long duration = (endTime - startTime) / 1000; // 轉換為秒數
-        statusLogsService.record(JOB_NAME, serviceParameters.getBasedn(), JOB_DESC, startDateTime, running,
+        statusLogsService.record(jobName, serviceParameters.getBasedn(), jobDesc, startDateTime, running,
                 health, duration);
+    }
+
+    /**
+     * 依 -mirror 決定作業名稱與設定位置：mirror-<名稱> / activedirectory.service.mirrors.<名稱>
+     */
+    private void resolveJobName() {
+
+        mirrorName = StringUtils.lowerCase(StringUtils.trimToNull(serviceParameters.getMirror()));
+        mirrorProperties = null;
+
+        if (null != mirrorName && MIRROR_NAME_PATTERN.matcher(mirrorName).matches()) {
+
+            jobName = JOB_NAME + "-" + mirrorName;
+            jobDesc = JOB_DESC + "(" + mirrorName + ")";
+            configPrefix = CONFIG_PREFIX + "." + mirrorName;
+        } else {
+
+            // 未指定或名稱不合法時不拿來組作業名稱，錯誤記在 mirror 底下
+            jobName = JOB_NAME;
+            jobDesc = JOB_DESC;
+            configPrefix = CONFIG_PREFIX;
+        }
     }
 
     /**
@@ -217,13 +262,28 @@ public class ActiveDirectoryMirrorService {
      */
     private void initialize() throws Exception {
 
+        if (null == mirrorName)
+            throw new IllegalStateException("-mirror <name> is required, name of " + CONFIG_PREFIX + ".<name>");
+
+        if (!MIRROR_NAME_PATTERN.matcher(mirrorName).matches())
+            throw new IllegalStateException("-mirror <" + mirrorName
+                    + "> is invalid, only letters, digits and '-' are allowed (max 32)");
+
+        mirrorProperties = Binder.get(environment).bind(configPrefix, Bindable.of(MirrorProperties.class))
+                .orElse(null);
+
+        if (null == mirrorProperties)
+            throw new IllegalStateException(configPrefix + " is not configured");
+
+        log.info("Mirror : {}, MirrorProperties : {}", mirrorName, mirrorProperties);
+
         if (!mirrorProperties.isEnabled())
-            throw new IllegalStateException(CONFIG_PREFIX + ".enabled is not true, mirror is not executed");
+            throw new IllegalStateException(configPrefix + ".enabled is not true, mirror is not executed");
 
         // 鏡像 AD 的 domain 結構需明確設定，不沿用主 AD 的值
         if (StringUtils.isBlank(mirrorProperties.getDomaindn())
                 || StringUtils.isBlank(mirrorProperties.getUpndomain()))
-            throw new IllegalStateException(CONFIG_PREFIX + ".domaindn / upndomain is not configured");
+            throw new IllegalStateException(configPrefix + ".domaindn / upndomain is not configured");
 
         sourceDomain = new DN(sourceDomaindn.trim());
         mirrorDomain = new DN(mirrorProperties.getDomaindn().trim());
@@ -1027,7 +1087,7 @@ public class ActiveDirectoryMirrorService {
         health = "N";
 
         try {
-            eventLogsService.record(JOB_NAME, serviceParameters.getBasedn(), message, DataUtils.hash(message));
+            eventLogsService.record(jobName, serviceParameters.getBasedn(), message, DataUtils.hash(message));
         } catch (Exception ex) {
 
             log.error("record event log failed : {}", ExceptionUtils.getStackTrace(ex));

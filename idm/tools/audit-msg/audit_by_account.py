@@ -141,16 +141,29 @@ def read_msg(path):
 REC = re.compile(r'^(內網|外網)\t\s*(.+?)\t\s*(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\t\s*(.*?)(?=^(?:內網|外網)\t|\Z)',
                  re.S | re.M)
 TS = '%Y-%m-%d %H:%M:%S'
+# 新版檢測信在時間與內容之間多一欄「同步目標」：206 的鏡像名稱 (小寫英數字與 -)，沒有時為 -
+TARGET = re.compile(r'\s*(-|[a-z0-9][a-z0-9-]{0,31})[ ]*\t[ ]*')
 
 
 def parse_audit(body):
     i = body.find('稽核紀錄')
     if i < 0:
         return []
+    body = body[i:]
+    first = REC.search(body)
+    # 以表頭判斷這封信有沒有「同步目標」欄 (舊版檢測信沒有，改用網域名稱判斷鏡像)
+    has_target = '同步目標' in body[:first.start() if first else len(body)]
     recs = []
-    for m in REC.finditer(body[i:]):
-        detail = m.group(4).replace('\r\n', '\n').strip().rstrip('\t').strip()
-        recs.append({'zone': m.group(1), 'act': m.group(2).strip(), 'time': m.group(3), 'detail': detail})
+    for m in REC.finditer(body):
+        detail, target = m.group(4), None
+        if has_target:
+            t = TARGET.match(detail)
+            if t:
+                target = '' if t.group(1) == '-' else t.group(1)
+                detail = detail[t.end():]
+        detail = detail.replace('\r\n', '\n').strip().rstrip('\t').strip()
+        recs.append({'zone': m.group(1), 'act': m.group(2).strip(), 'time': m.group(3), 'detail': detail,
+                     'target': target})
     return recs
 
 
@@ -184,11 +197,19 @@ def ts_of(s):
         return None
 
 
-# 各網域的稱呼：第一個出現的外網網域當「外網」，其餘依 DN 判斷
-def domain_label(dom, main_domains):
+def is_mirror(dom, target):
+    """是否為鏡像 AD (206) 的紀錄：有同步目標欄時以該欄為準，舊版檢測信才用網域名稱判斷"""
+    if target is not None:
+        return bool(target)
     d = dom.lower()
-    if 'mirror' in d or 'adfs' in d:
-        return '鏡像'
+    return 'mirror' in d or 'adfs' in d
+
+
+# 各網域的稱呼：外網主網域不另標，鏡像標「鏡像」(有名稱時一併顯示)，其餘依 DN 判斷
+def domain_label(dom, main_domains, target=None):
+    d = dom.lower()
+    if is_mirror(dom, target):
+        return '鏡像 %s' % target if target else '鏡像'
     if d.startswith('dc=fia,'):
         return '匯整'
     if d in main_domains:
@@ -200,7 +221,7 @@ def build(recs):
     """回傳 {帳號: [事件]}；事件 = dict(time, zone, act, where, text, flag)"""
     events = defaultdict(list)
     seen = set()
-    created = {}          # (帳號, 網域) → 建立時間
+    created = {}          # (帳號, 網域, 同步目標) → 建立時間
     inner_hash = {}       # 帳號 → 最近一次內網攔截到的 hash
     pwd_change_at = set() # (帳號, 時間) 203/206/205 寫密碼的時間
     main_domains = set()
@@ -209,10 +230,10 @@ def build(recs):
     for r in recs:
         if r['act'] == 'Create user':
             dn = first_dn(r['detail'])
-            created[(rdn_value(dn).upper(), domain_of(dn).lower())] = r['time']
+            created[(rdn_value(dn).upper(), domain_of(dn).lower(), r.get('target') or '')] = r['time']
         if r['act'] in ('Create user', 'Update user attribute', 'User password changes') and r['zone'] == '外網':
             dom = domain_of(first_dn(r['detail'])).lower()
-            if dom and 'mirror' not in dom and 'adfs' not in dom and not dom.startswith('dc=fia,'):
+            if dom and not is_mirror(dom, r.get('target')) and not dom.startswith('dc=fia,'):
                 main_domains.add(dom)
         if r['act'] == 'User password changes':
             pwd_change_at.add((rdn_value(first_dn(r['detail'])).upper(), r['time']))
@@ -228,7 +249,7 @@ def build(recs):
     for r in recs:
         act, det = r['act'], r['detail']
         dn = first_dn(det)
-        where = domain_label(domain_of(dn), main_domains) if dn else ''
+        where = domain_label(domain_of(dn), main_domains, r.get('target')) if dn else ''
 
         if act == 'User password filter':
             m = re.search(r'change cn:\s*(\w+), hash password:\s*(\w+)', det)
@@ -289,7 +310,7 @@ def build(recs):
             ad = re.search(r'AD pwdlastset:\s*([\d\- :.]+)', det)
             h = re.search(r'userPassword\s*:\s*(\w+)', det)
             src_t, ad_t = (ts_of(src.group(1)) if src else None), (ts_of(ad.group(1)) if ad else None)
-            c = created.get((acct, domain_of(dn).lower()))
+            c = created.get((acct, domain_of(dn).lower(), r.get('target') or ''))
             c_t = ts_of(c) if c else None
             if c_t and ad_t and abs((ad_t - c_t).total_seconds()) <= 2:
                 kind, flag = '新增帳號後再設一次同樣的密碼 (重複)', '新增後重設'

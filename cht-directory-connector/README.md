@@ -43,6 +43,20 @@ pwd
 - mofdn
 - placeholder (service params)
 ```
+mirror (ADWS206X)
+```
+(1) command
+- basedn (service params)(default:mofdn)
+- mirror (service params)(必填，鏡像名稱，對應 profile 的 mirrors.<名稱>)
+- removeaduser (service params)(default:removeuser.enabled)
+- dryrun (service params)
+(2) profile
+- mirrors.<名稱> (可多組，一個 job 同步一台)
+- removeuser.enabled / removeuser.maxlimit
+(3) log
+- status_logs / event_logs 的 jobname：mirror-<名稱>
+- audit_logs 的 correlationid：<名稱>
+```
 # audit log 情境
 ```
 (1) 內網 db 將 person 標記為 delete
