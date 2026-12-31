@@ -22,6 +22,7 @@ python audit_by_account.py *.msg --html 報表.html         多封信合併，�
 | 稽核紀錄 | 歸到哪個帳號 | 顯示 |
 |---|---|---|
 | Create user / Update user attribute / Move user / Delete user / Unlock user / User password changes | DN 第一段的 CN | 建立位置、修改的屬性、搬移目的地、密碼判斷 |
+| Delete user child object（刪除帳號前先刪掉帳號底下的子物件） | 子物件所屬的帳號（第一個 OU 之前的 CN） | 被刪掉的子物件名稱 |
 | Add member to group / Remove member from group | `member:` 的帳號 | 加入／移出哪個群組 |
 | User password filter（內網、外網密碼攔截） | `change cn:` 或 `trigger by` 的帳號 | 攔截到的 hash 前 12 碼、找不到帳號（待重試） |
 

@@ -294,6 +294,13 @@ def build(recs):
                 add(acct, r, '%s群組 %s' % (verb, grp), where)
             continue
 
+        if act == 'Delete user child object':
+            # 刪除帳號前先刪掉帳號底下的子物件：歸到所屬帳號 (第一個 OU 之前、最靠近 OU 的那段 CN)
+            m = re.search(r'(?:^|,)\s*CN=([^,]+),\s*OU=', dn, re.I)
+            owner = m.group(1).upper() if m else '(其他)'
+            add(owner, r, '刪除帳號底下的子物件 %s' % dn.split(',', 1)[0].strip(), where)
+            continue
+
         acct = rdn_value(dn).upper() if dn else ''
         if not acct:
             add('(其他)', r, det[:200])

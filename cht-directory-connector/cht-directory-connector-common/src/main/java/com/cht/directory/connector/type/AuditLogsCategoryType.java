@@ -12,6 +12,10 @@ public enum AuditLogsCategoryType {
 
     UserManagement_DeleteUser("UserManagement", "Delete user"),
 
+    // 刪除帳號前，先刪除帳號底下的子物件 (ex: Exchange ActiveSync 裝置)。
+    // 名稱刻意不同於 Delete user，檢測信的異動統計才不會把子物件算成刪除帳號
+    UserManagement_DeleteUserChildObject("UserManagement", "Delete user child object"),
+
     UserManagement_DeleteUserOverMaxLimit("UserManagement", "Delete user counts over max limit"),
 
     UserManagement_DeletePhantomUser("UserManagement", "Delete phantom user"),

@@ -89,6 +89,8 @@ public class ActiveDirectoryService extends BaseDirectoryService {
         filters.add(Filter.createEqualityFilter("objectClass", "organizationalPerson"));
         // 1210 排除 AD 聯絡人
         filters.add(Filter.createNOTFilter(Filter.createEqualityFilter("objectClass", "contact")));
+        // 排除電腦物件 (computer 繼承自 user，也符合 organizationalPerson)
+        filters.add(Filter.createNOTFilter(Filter.createEqualityFilter("objectClass", "computer")));
 
         SearchResult searchResult = search(baseDn, filters, modifytimestamp, returnAttrs);
 
@@ -104,6 +106,8 @@ public class ActiveDirectoryService extends BaseDirectoryService {
         filters.add(Filter.createEqualityFilter("objectClass", "organizationalPerson"));
         // 1210 排除 AD 聯絡人
         filters.add(Filter.createNOTFilter(Filter.createEqualityFilter("objectClass", "contact")));
+        // 排除電腦物件 (computer 繼承自 user，也符合 organizationalPerson)
+        filters.add(Filter.createNOTFilter(Filter.createEqualityFilter("objectClass", "computer")));
 
         SearchResult searchResult = search(baseDn, filters, null, returnAttrs);
 
@@ -979,7 +983,8 @@ public class ActiveDirectoryService extends BaseDirectoryService {
     }
 
     /**
-     *
+     * 刪除帳號。帳號底下有子物件時 AD 會拒絕刪除 (notAllowedOnNonLeaf)，所以先把子物件刪掉。
+     * MOF 範圍只由同步程式管理，來源已不存在的帳號在所有同步目標都要刪乾淨，子物件不保留。
      */
     public LDAPResult removeOrganizationPerson(String userDn) throws Exception {
 
@@ -991,12 +996,59 @@ public class ActiveDirectoryService extends BaseDirectoryService {
             return entryNotExistedResult;
         }
 
+        removeChildObjects(userDn);
+
         DeleteObject deleteObject = new DeleteObject();
 
         deleteObject.setAuditLogsCategoryType(AuditLogsCategoryType.UserManagement_DeleteUser);
         deleteObject.setDn(userDn);
 
         return delete(deleteObject);
+    }
+
+    /**
+     * 刪除某個物件底下的所有子物件 (不含物件本身)，由深到淺逐一刪除，每個子物件各寫一筆稽核紀錄。
+     * 任何一個刪除失敗就丟出例外，由呼叫端記錄事件，下一輪再從剩下的繼續。
+     */
+    private void removeChildObjects(String parentDn) throws Exception {
+
+        DN parent = new DN(parentDn);
+
+        List<SearchResultEntry> children = new ArrayList<>();
+        for (SearchResultEntry child : search(parentDn, SearchScope.SUB,
+                Filter.createPresenceFilter("objectClass"), "objectClass").getSearchEntries()) {
+
+            if (!child.getParsedDN().equals(parent))
+                children.add(child);
+        }
+
+        if (children.isEmpty())
+            return;
+
+        log.warn("  {} has {} child object(s), remove them first", parentDn, children.size());
+
+        // 深的先刪，避免子物件本身也不是 leaf
+        children.sort(Comparator.comparingInt((SearchResultEntry child) -> {
+            try {
+                return child.getParsedDN().getRDNs().length;
+            } catch (LDAPException ex) {
+                return 0;
+            }
+        }).reversed());
+
+        for (SearchResultEntry child : children) {
+
+            log.info("  remove child object <{}> objectClass: {}", child.getDN(),
+                    String.join(",", ObjectUtils.isEmpty(child.getAttributeValues("objectClass")) ? new String[0]
+                            : child.getAttributeValues("objectClass")));
+
+            DeleteObject deleteObject = new DeleteObject();
+
+            deleteObject.setAuditLogsCategoryType(AuditLogsCategoryType.UserManagement_DeleteUserChildObject);
+            deleteObject.setDn(child.getDN());
+
+            delete(deleteObject);
+        }
     }
 
     /**
